@@ -39,8 +39,8 @@ export interface MapInfo {
 
 export interface ReplayMap { entry: MapEntry; info: MapInfo; terrain: ReplayTerrain }
 
-/** 高度场的网格数：9 公里见方的地图每格约 70 米，和 Airbase 三维地形的密度相近。 */
-const SEGMENTS = 128;
+/** 高度场的网格数：9 公里见方的地图每格约 47 米，山脊、河岸与高地坡折清晰立体。 */
+const SEGMENTS = 192;
 
 const url = (base: string, path: string) => (base.endsWith("/") ? base : `${base}/`) + path;
 

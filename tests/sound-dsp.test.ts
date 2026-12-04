@@ -50,8 +50,8 @@ describe("战场音频 DSP 升级与空间声学参数", () => {
 
     const ui = computeAcousticSend("select", 2000);
     expect(ui.delaySec).toBe(0);
-    expect(CUE_PROFILES.mainGun.sub).toBeDefined();
-    expect(CUE_PROFILES.launch.noise).toBeDefined();
+    expect(CUE_PROFILES.mainGun.lowShelfBoost).toBeGreaterThan(CUE_PROFILES.rifle.lowShelfBoost);
+    expect(CUE_PROFILES.bomb.reverbWeight).toBeGreaterThan(CUE_PROFILES.select.reverbWeight);
     expect(distanceMix("artillery", 1200).distance).toBe(1200);
   });
 

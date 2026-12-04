@@ -1,8 +1,8 @@
-// 战场音频 DSP 与物理分层合成：
-// 在原有 142KB 高压缩干声样本之上，通过纯 WebAudio 补齐：
-// 1. 立体声室外山谷卷积混响（Impulse Response）与远近干湿比 / 声速传播延迟；
-// 2. 重炮、爆炸、导弹发射的物理次低频冲击（Sub-bass Punch）与气浪/破片噪声尾音；
-// 3. 3 段母带均衡（去 2.8kHz 廉价塑料鼻音、补 65Hz 厚度）+ 温和饱和曲线 + 开阔战场底噪。
+// 写实战场声学后处理（纯声学空间与母带处理，无合成器振荡器音色）：
+// 搭配真实录制 CC0 / 公有领域枪炮、爆炸、旋翼与履带样本库（combat.ogg），提供：
+// 1. 立体声室外开阔地/山谷脉冲响应卷积混响（近距干脆、远距厚重回荡）；
+// 2. 适度压缩的声速传播延迟，保留远方重炮“先见闪光后闻雷声”的空间层次；
+// 3. 轻度母带软饱和与限幅，避免大集群齐射破音，同时保持真实枪炮瞬态冲击力。
 
 import type { Cue } from "./sound-events";
 
@@ -88,193 +88,46 @@ export function buildWarmCurve(drive = 1.65, size = 1024): Float32Array {
   return curve;
 }
 
-export interface CueSynthProfile {
-  /** 叠加次低频冲击（起始 Hz、终止 Hz、时长 s、增益） */
-  sub?: { f0: number; f1: number; dur: number; gain: number };
-  /** 叠加过滤噪声气浪/尾焰/碎裂层 */
-  noise?: { filterType: BiquadFilterType; f0: number; f1: number; q: number; attack: number; dur: number; gain: number };
+export interface CueAcousticProfile {
   /** 送入室外混响总线的基准权重 */
   reverbWeight: number;
-  /** 对原 OGG 样本的音色增益修整 */
+  /** 对真实录制样本的混音电平修整 */
   sampleTrim: number;
-  /** 允许的音高微扰幅度（打破机械节拍重复感） */
+  /** 允许的微小音高随机扰动（打破连发机械重复感，克制在真实物理范围内） */
   pitchSpread: number;
+  /** 低频地面冲击补偿增益（0 表示不额外低频加重；仅用于重炮/航弹/核爆的真实低频滚降补偿，非振荡器合成） */
+  lowShelfBoost: number;
 }
 
-export const CUE_PROFILES: Record<Cue, CueSynthProfile> = {
-  select: { reverbWeight: 0.06, sampleTrim: 0.72, pitchSpread: 0.02 },
-  capture: { reverbWeight: 0.22, sampleTrim: 0.9, pitchSpread: 0 },
-  rifle: {
-    noise: { filterType: "bandpass", f0: 2100, f1: 1100, q: 1.1, attack: 0.002, dur: 0.065, gain: 0.12 },
-    reverbWeight: 0.34,
-    sampleTrim: 0.72,
-    pitchSpread: 0.11,
-  },
-  machineGun: {
-    noise: { filterType: "bandpass", f0: 1500, f1: 780, q: 1.0, attack: 0.003, dur: 0.085, gain: 0.15 },
-    reverbWeight: 0.38,
-    sampleTrim: 0.78,
-    pitchSpread: 0.09,
-  },
-  autocannon: {
-    sub: { f0: 135, f1: 52, dur: 0.12, gain: 0.24 },
-    noise: { filterType: "bandpass", f0: 950, f1: 420, q: 0.9, attack: 0.003, dur: 0.14, gain: 0.18 },
-    reverbWeight: 0.48,
-    sampleTrim: 0.85,
-    pitchSpread: 0.08,
-  },
-  mortar: {
-    sub: { f0: 115, f1: 44, dur: 0.22, gain: 0.34 },
-    noise: { filterType: "lowpass", f0: 900, f1: 280, q: 0.7, attack: 0.005, dur: 0.26, gain: 0.18 },
-    reverbWeight: 0.56,
-    sampleTrim: 0.85,
-    pitchSpread: 0.07,
-  },
-  mainGun: {
-    sub: { f0: 112, f1: 36, dur: 0.34, gain: 0.52 },
-    noise: { filterType: "lowpass", f0: 2400, f1: 320, q: 0.8, attack: 0.002, dur: 0.38, gain: 0.32 },
-    reverbWeight: 0.64,
-    sampleTrim: 0.88,
-    pitchSpread: 0.07,
-  },
-  artillery: {
-    sub: { f0: 92, f1: 28, dur: 0.48, gain: 0.60 },
-    noise: { filterType: "lowpass", f0: 1900, f1: 240, q: 0.75, attack: 0.004, dur: 0.58, gain: 0.36 },
-    reverbWeight: 0.74,
-    sampleTrim: 0.90,
-    pitchSpread: 0.06,
-  },
-  launch: {
-    sub: { f0: 96, f1: 54, dur: 0.36, gain: 0.22 },
-    noise: { filterType: "bandpass", f0: 780, f1: 2150, q: 1.5, attack: 0.035, dur: 0.58, gain: 0.34 },
-    reverbWeight: 0.52,
-    sampleTrim: 0.82,
-    pitchSpread: 0.08,
-  },
-  hit: {
-    sub: { f0: 160, f1: 58, dur: 0.14, gain: 0.26 },
-    noise: { filterType: "highpass", f0: 1200, f1: 700, q: 0.9, attack: 0.002, dur: 0.16, gain: 0.18 },
-    reverbWeight: 0.40,
-    sampleTrim: 0.82,
-    pitchSpread: 0.10,
-  },
-  ground: {
-    sub: { f0: 84, f1: 28, dur: 0.45, gain: 0.54 },
-    noise: { filterType: "lowpass", f0: 1650, f1: 210, q: 0.7, attack: 0.004, dur: 0.54, gain: 0.36 },
-    reverbWeight: 0.68,
-    sampleTrim: 0.86,
-    pitchSpread: 0.08,
-  },
-  airburst: {
-    sub: { f0: 118, f1: 42, dur: 0.24, gain: 0.36 },
-    noise: { filterType: "bandpass", f0: 1850, f1: 480, q: 0.9, attack: 0.002, dur: 0.36, gain: 0.30 },
-    reverbWeight: 0.72,
-    sampleTrim: 0.86,
-    pitchSpread: 0.08,
-  },
-  destroy: {
-    sub: { f0: 78, f1: 24, dur: 0.62, gain: 0.64 },
-    noise: { filterType: "lowpass", f0: 2100, f1: 190, q: 0.8, attack: 0.005, dur: 0.82, gain: 0.40 },
-    reverbWeight: 0.76,
-    sampleTrim: 0.92,
-    pitchSpread: 0.07,
-  },
-  bomb: {
-    sub: { f0: 68, f1: 22, dur: 0.85, gain: 0.74 },
-    noise: { filterType: "lowpass", f0: 1500, f1: 160, q: 0.7, attack: 0.006, dur: 1.15, gain: 0.44 },
-    reverbWeight: 0.86,
-    sampleTrim: 0.94,
-    pitchSpread: 0.06,
-  },
-  nuclear: {
-    sub: { f0: 54, f1: 18, dur: 2.2, gain: 0.90 },
-    noise: { filterType: "lowpass", f0: 1200, f1: 110, q: 0.65, attack: 0.015, dur: 2.8, gain: 0.52 },
-    reverbWeight: 0.95,
-    sampleTrim: 1.0,
-    pitchSpread: 0.02,
-  },
-  tracks: { reverbWeight: 0.22, sampleTrim: 0.75, pitchSpread: 0 },
-  rotor: { reverbWeight: 0.32, sampleTrim: 0.78, pitchSpread: 0 },
+export const CUE_PROFILES: Record<Cue, CueAcousticProfile> = {
+  select: { reverbWeight: 0.04, sampleTrim: 0.58, pitchSpread: 0.015, lowShelfBoost: 0 },
+  capture: { reverbWeight: 0.12, sampleTrim: 0.72, pitchSpread: 0, lowShelfBoost: 0 },
+  rifle: { reverbWeight: 0.28, sampleTrim: 0.72, pitchSpread: 0.07, lowShelfBoost: 0 },
+  machineGun: { reverbWeight: 0.34, sampleTrim: 0.78, pitchSpread: 0.06, lowShelfBoost: 0 },
+  autocannon: { reverbWeight: 0.44, sampleTrim: 0.86, pitchSpread: 0.05, lowShelfBoost: 1.5 },
+  mortar: { reverbWeight: 0.52, sampleTrim: 0.88, pitchSpread: 0.05, lowShelfBoost: 2.0 },
+  mainGun: { reverbWeight: 0.62, sampleTrim: 0.94, pitchSpread: 0.045, lowShelfBoost: 2.8 },
+  artillery: { reverbWeight: 0.72, sampleTrim: 0.96, pitchSpread: 0.04, lowShelfBoost: 3.4 },
+  launch: { reverbWeight: 0.46, sampleTrim: 0.88, pitchSpread: 0.05, lowShelfBoost: 1.8 },
+  hit: { reverbWeight: 0.34, sampleTrim: 0.84, pitchSpread: 0.07, lowShelfBoost: 1.0 },
+  ground: { reverbWeight: 0.66, sampleTrim: 0.92, pitchSpread: 0.05, lowShelfBoost: 2.8 },
+  airburst: { reverbWeight: 0.68, sampleTrim: 0.88, pitchSpread: 0.06, lowShelfBoost: 1.0 },
+  destroy: { reverbWeight: 0.74, sampleTrim: 0.96, pitchSpread: 0.045, lowShelfBoost: 3.2 },
+  bomb: { reverbWeight: 0.84, sampleTrim: 1.0, pitchSpread: 0.04, lowShelfBoost: 4.0 },
+  nuclear: { reverbWeight: 0.92, sampleTrim: 1.05, pitchSpread: 0.015, lowShelfBoost: 5.0 },
+  tracks: { reverbWeight: 0.16, sampleTrim: 0.64, pitchSpread: 0, lowShelfBoost: 1.5 },
+  rotor: { reverbWeight: 0.26, sampleTrim: 0.72, pitchSpread: 0, lowShelfBoost: 1.2 },
 };
 
 /** 计算空间混响发送比例与声速延迟（远距离火炮/爆炸带轻微延迟与更厚山谷回响）。 */
 export function computeAcousticSend(cue: Cue, distance: number): { wet: number; delaySec: number } {
   const profile = CUE_PROFILES[cue];
   if (cue === "select" || cue === "capture" || distance <= 0) {
-    return { wet: profile.reverbWeight * 0.4, delaySec: 0 };
+    return { wet: profile.reverbWeight * 0.35, delaySec: 0 };
   }
-  const distFactor = Math.min(1, Math.max(0, (distance - 150) / 2400));
-  const wet = Math.min(0.88, profile.reverbWeight * (0.26 + 0.74 * distFactor));
-  // 适度压缩声速延迟上限（<= 0.28s），既有远近层次感又不让画面与声音脱节
-  const delaySec = cue === "tracks" || cue === "rotor" ? 0 : Math.min(0.28, Math.max(0, (distance - 220) / 3800));
+  const distFactor = Math.min(1, Math.max(0, (distance - 160) / 2400));
+  const wet = Math.min(0.84, profile.reverbWeight * (0.20 + 0.80 * distFactor));
+  // 适度压缩声速延迟上限（<= 0.26s），既有远近层次感又不让画面与声音脱节
+  const delaySec = cue === "tracks" || cue === "rotor" ? 0 : Math.min(0.26, Math.max(0, (distance - 220) / 3800));
   return { wet, delaySec };
-}
-
-/** 触发与原样本同步的物理合成低频/气浪子层，补足高压缩 OGG 丢失的影院厚度。 */
-export function triggerPhysicalLayer(
-  ctx: AudioContext,
-  noiseBuffer: AudioBuffer,
-  cue: Cue,
-  startAt: number,
-  gainScale: number,
-  cutoff: number,
-  dryDest: AudioNode,
-  wetDest: AudioNode,
-  wetSend: number,
-) {
-  const profile = CUE_PROFILES[cue];
-  if (!profile.sub && !profile.noise) return;
-  const g = Math.min(1.2, Math.max(0, gainScale));
-  if (g < 0.015) return;
-
-  if (profile.sub) {
-    const { f0, f1, dur, gain } = profile.sub;
-    const osc = ctx.createOscillator();
-    const env = ctx.createGain();
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(f0, startAt);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(16, f1), startAt + dur);
-    const peak = gain * g * 0.46;
-    env.gain.setValueAtTime(0.0001, startAt);
-    env.gain.linearRampToValueAtTime(peak, startAt + 0.006);
-    env.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
-    osc.connect(env);
-    env.connect(dryDest);
-    osc.start(startAt);
-    osc.stop(startAt + dur + 0.02);
-    osc.onended = () => { osc.disconnect(); env.disconnect(); };
-  }
-
-  if (profile.noise) {
-    const { filterType, f0, f1, q, attack, dur, gain } = profile.noise;
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuffer;
-    src.loop = true;
-    const flt = ctx.createBiquadFilter();
-    flt.type = filterType;
-    flt.Q.value = q;
-    const startFreq = Math.max(80, Math.min(cutoff * 1.15, f0));
-    const endFreq = Math.max(70, Math.min(cutoff, f1));
-    flt.frequency.setValueAtTime(startFreq, startAt);
-    flt.frequency.exponentialRampToValueAtTime(endFreq, startAt + dur);
-
-    const env = ctx.createGain();
-    const peak = gain * g * 0.42;
-    env.gain.setValueAtTime(0.0001, startAt);
-    env.gain.linearRampToValueAtTime(peak, startAt + attack);
-    env.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
-
-    src.connect(flt).connect(env);
-    env.connect(dryDest);
-    if (wetSend > 0.05) {
-      const send = ctx.createGain();
-      send.gain.value = wetSend * 0.85;
-      env.connect(send).connect(wetDest);
-      src.onended = () => { src.disconnect(); flt.disconnect(); env.disconnect(); send.disconnect(); };
-    } else {
-      src.onended = () => { src.disconnect(); flt.disconnect(); env.disconnect(); };
-    }
-    const offset = (startAt * 1.37) % Math.max(0.5, noiseBuffer.duration - 0.1);
-    src.start(startAt, offset, dur + 0.03);
-  }
 }

@@ -7,6 +7,8 @@ import type { TeamSide } from "./schema";
 
 export interface VisibilityTerrain {
   height(x: number, z: number): number;
+  /** 含建筑/机库屋顶高度的遮挡高程（若提供，视线经过高楼/机库时会被真实阻断）。 */
+  occluderHeight?(x: number, z: number): number;
   forestAt?(x: number, z: number): number;
   inBuilding?(x: number, y: number, z: number): boolean;
 }
@@ -50,37 +52,38 @@ export const DEFAULT_VISIBILITY_RULES: VisibilityRules = {
 
 /** 按模型类别给出的默认光学与隐蔽先验（无精确单位表时兜底，后续可逐型号校准）。 */
 const DEFAULT_OPTICS: Record<string, UnitOpticsSpec> = {
-  reconFoot: { ground: 2400, air: 3200 },
-  sniperTeam: { ground: 2600, air: 3000 },
-  specOps: { ground: 2100, air: 2800 },
-  recon: { ground: 2400, air: 3200 },
-  reconIfv: { ground: 2300, air: 3000 },
-  reconTank: { ground: 2200, air: 2800 },
-  drone: { ground: 3600, air: 4200 },
-  rotorDrone: { ground: 2600, air: 3000 },
-  airDefense: { ground: 1400, air: 5500 },
-  shorad: { ground: 1500, air: 4200 },
-  jet: { ground: 2200, air: 6500 },
-  attackJet: { ground: 2300, air: 4600 },
-  bomber: { ground: 2000, air: 4500 },
-  transportPlane: { ground: 1800, air: 3200 },
-  helicopter: { ground: 1800, air: 3200 },
-  attackHeli: { ground: 2100, air: 3400 },
-  heavyTransportHeli: { ground: 1700, air: 3000 },
-  infantry: { ground: 1400, air: 2400 },
-  assaultInfantry: { ground: 1450, air: 2400 },
-  manpadsTeam: { ground: 1550, air: 4000 },
-  atgmTeam: { ground: 1650, air: 2400 },
-  tank: { ground: 1600, air: 2400 },
-  ifv: { ground: 1700, air: 2600 },
-  atgmCarrier: { ground: 1750, air: 2400 },
-  artillery: { ground: 1200, air: 2000 },
-  mlrs: { ground: 1200, air: 2000 },
-  mortar: { ground: 1200, air: 2000 },
-  tacticalMissile: { ground: 1150, air: 2000 },
-  transport: { ground: 1300, air: 2000 },
-  supply: { ground: 1100, air: 1800 },
-  other: { ground: 1200, air: 2000 },
+  sniperTeam: { ground: 2400, air: 2800 },
+  reconFoot: { ground: 2200, air: 2800 },
+  specOps: { ground: 1950, air: 2600 },
+  recon: { ground: 2250, air: 3000 },
+  reconIfv: { ground: 2100, air: 2800 },
+  reconTank: { ground: 1950, air: 2600 },
+  drone: { ground: 3000, air: 4000 },
+  rotorDrone: { ground: 2200, air: 2800 },
+  airDefense: { ground: 1350, air: 5500 },
+  shorad: { ground: 1450, air: 4200 },
+  // 战斗机/轰炸机主攻对空高空探测，对地隐蔽目标的真实光学搜索能力远低于专用侦察无人机
+  jet: { ground: 1350, air: 6500 },
+  attackJet: { ground: 1650, air: 4500 },
+  bomber: { ground: 1200, air: 4500 },
+  transportPlane: { ground: 1100, air: 3000 },
+  helicopter: { ground: 1550, air: 2800 },
+  attackHeli: { ground: 1850, air: 3200 },
+  heavyTransportHeli: { ground: 1400, air: 2600 },
+  infantry: { ground: 1250, air: 2200 },
+  assaultInfantry: { ground: 1300, air: 2200 },
+  manpadsTeam: { ground: 1450, air: 4000 },
+  atgmTeam: { ground: 1550, air: 2200 },
+  tank: { ground: 1450, air: 2200 },
+  ifv: { ground: 1550, air: 2400 },
+  atgmCarrier: { ground: 1600, air: 2200 },
+  artillery: { ground: 1050, air: 1800 },
+  mlrs: { ground: 1050, air: 1800 },
+  mortar: { ground: 1050, air: 1800 },
+  tacticalMissile: { ground: 1000, air: 1800 },
+  transport: { ground: 1100, air: 1800 },
+  supply: { ground: 950, air: 1600 },
+  other: { ground: 1100, air: 1800 },
 };
 
 const DEFAULT_STEALTH: Record<string, number> = {
@@ -138,7 +141,7 @@ function stealthOf(u: SceneUnit, catalog?: VisibilityCatalog): number {
   return DEFAULT_STEALTH[u.model as ModelKind] ?? 1.0;
 }
 
-/** 检查两点之间的地形与林地通视（空中观察者或空中目标不受地表林带深度阻挡）。 */
+/** 检查两点之间的地形、建筑与林地通视（空中观察者或空中目标不受地表林带横向深度阻挡，但仍受地形山脊与高楼遮蔽）。 */
 export function hasLineOfSight(
   terrain: VisibilityTerrain,
   ax: number, ay: number, az: number,
@@ -149,7 +152,7 @@ export function hasLineOfSight(
   const dx = bx - ax, dz = bz - az;
   const horiz = Math.hypot(dx, dz);
   if (horiz < 25) return true;
-  const steps = Math.max(2, Math.min(64, Math.ceil(horiz / rules.losStepMeters)));
+  const steps = Math.max(2, Math.min(80, Math.ceil(horiz / rules.losStepMeters)));
   let forestDepth = 0;
   const stepLen = horiz / steps;
   for (let i = 1; i < steps; i++) {
@@ -158,7 +161,8 @@ export function hasLineOfSight(
     const z = az + dz * k;
     const rayY = ay + (by - ay) * k;
     const ground = terrain.height(x, z);
-    if (ground > rayY + 1.5) return false;
+    const blockY = terrain.occluderHeight ? Math.max(ground, terrain.occluderHeight(x, z)) : ground;
+    if (blockY > rayY + 1.5) return false;
     if (!airbornePair && terrain.forestAt && rayY - ground < 14) {
       const f = terrain.forestAt(x, z);
       if (f > 0.35) {

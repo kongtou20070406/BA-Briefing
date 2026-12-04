@@ -61,10 +61,10 @@ export class MatchPlayback {
     this.garrisons.clear();
   }
 
-  /** 单位在 t 时刻的位置：地面单位贴地，空中单位取轨迹高度。 */
+  /** 单位在 t 时刻的视觉位置：地面单位贴视觉地表，空中单位按同一起伏增量抬升以保真实离地高度。 */
   position = (u: SceneUnit, t: number, out: Point3) => {
     if (!sampleTrack(u.track, t, out)) return false;
-    if (!u.air) out.y = this.layers.terrain.height(out.x, out.z);
+    out.y = u.air ? this.layers.terrain.liftY(out.x, out.y, out.z) : this.layers.terrain.height(out.x, out.z);
     return true;
   };
 
@@ -99,7 +99,7 @@ export class MatchPlayback {
     return `${this.styles.get(u.player)?.label ?? ""} ${u.name}`.trim();
   }
 
-  draw(t: number, worldPerPixel: number, theme: ReplayTheme, opts: MatchOptions) {
+  draw(t: number, worldPerPixel: number, theme: ReplayTheme, opts: MatchOptions, hiddenUnits?: ReadonlySet<number>) {
     const { units, terrain, effects, zones } = this.layers;
     terrain.sampleBuildings(t);
     const wpp = worldPerPixel;
@@ -144,14 +144,19 @@ export class MatchPlayback {
           continue;
         }
       }
-      pos.set(raw.x, air ? raw.y : ground, raw.z);
+      pos.set(raw.x, air ? terrain.liftY(raw.x, raw.y, raw.z) : ground, raw.z);
       // 林地：周围约 9 米见方里林地占六成以上算完全隐蔽，填充降低并缓慢闪烁
       let cover = 0;
       if (!air && opts.cover && terrain.cover) {
         cover = Math.min(1, terrain.cover.forest(raw.x, raw.z) * 1.6);
         if (cover > 0) this.counts.covered++;
       }
-      const size = units.add({ id: u.id, kind, position: pos, ground, yaw: heading(u.track, t), color, cover, air, scale: selected ? 1.25 : 1 });
+      const fogHidden = hiddenUnits?.has(u.id) ?? false;
+      const size = units.add({
+        id: u.id, kind, position: pos, ground, yaw: heading(u.track, t), color, cover, air,
+        scale: selected ? 1.25 : 1,
+        fade: fogHidden ? 0.22 : 1,
+      });
       if (opts.trails) {
         trailUnit = u;
         trailFloor = Math.max(u.born, lastBreak(u, t));
@@ -159,7 +164,8 @@ export class MatchPlayback {
         trailTerrain = terrain;
         const seconds = u.model === "jet" || u.model === "bomber" ? theme.trail.jetSeconds : air ? theme.trail.airSeconds : theme.trail.groundSeconds;
         const width = theme.trail.glowPx * wpp * (selected ? 1.45 : 1);
-        appendTrail(this.layers.trails, unitAt, t, seconds, color, width, theme.trail.gain * (1 - 0.35 * cover), 12, air ? 0 : 1.5 + 2 * wpp, size * theme.trail.head);
+        const trailGain = theme.trail.gain * (1 - 0.35 * cover) * (fogHidden ? 0.16 : 1);
+        appendTrail(this.layers.trails, unitAt, t, seconds, color, width, trailGain, 12, air ? 0 : 1.5 + 2 * wpp, size * theme.trail.head);
       }
     }
     terrain.setGarrisons(opts.garrison ? this.garrisons : this.noGarrisons);
@@ -187,15 +193,22 @@ export class MatchPlayback {
       if (t >= m.end + IMPACT_SECONDS) continue;
       const kind = this.ammoKind(m.ammo);
       const style = projectileStyle[kind];
-      if (t - m.born < FLASH_SECONDS && sampleTrack(m.track, m.born, pos)) effects.flash(pos, t - m.born, style.flash);
+      if (t - m.born < FLASH_SECONDS && sampleTrack(m.track, m.born, pos)) {
+        pos.y = this.layers.terrain.liftY(pos.x, pos.y, pos.z);
+        effects.flash(pos, t - m.born, style.flash);
+      }
       if (t < m.end) {
         sampleTrack(m.track, t, pos);
         sampleTrack(m.track, Math.max(m.born, t - 0.05), back);
+        pos.y = this.layers.terrain.liftY(pos.x, pos.y, pos.z);
+        back.y = this.layers.terrain.liftY(back.x, back.y, back.z);
         projectiles.add(kind, pos, dir.subVectors(pos, back));
         trailTrack = m.track;
         trailFloor = m.born;
+        trailTerrain = this.layers.terrain;
         appendTrail(trails, trackAt, t, style.trailSeconds, this.kindColors[kind], theme.trail.glowPx * style.width * wpp, style.gain, 10);
       } else if (sampleTrack(m.track, m.end, pos)) {
+        pos.y = this.layers.terrain.liftY(pos.x, pos.y, pos.z);
         effects.impact(pos, this.scene.ammo.get(m.ammo)?.aoe ?? 0, t - m.end);
       }
     }
@@ -256,11 +269,13 @@ let trailStart = 0;
 
 function unitAt(time: number, out: Vector3) {
   if (time < trailFloor || !sampleTrack(trailUnit.track, time, out)) return false;
-  if (!trailAir) out.y = trailTerrain.height(out.x, out.z);
+  out.y = trailAir ? trailTerrain.liftY(out.x, out.y, out.z) : trailTerrain.height(out.x, out.z);
   return true;
 }
 function trackAt(time: number, out: Vector3) {
-  return time >= trailFloor && sampleTrack(trailTrack, time, out);
+  if (time < trailFloor || !sampleTrack(trailTrack, time, out)) return false;
+  out.y = trailTerrain.liftY(out.x, out.y, out.z);
+  return true;
 }
 function flightTrail(time: number, out: Vector3) {
   if (time < trailStart) return false;

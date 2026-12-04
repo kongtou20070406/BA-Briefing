@@ -230,7 +230,11 @@ export class BatraceClient {
 export function extractUnitStealthMap(units: readonly BatraceUnitRow[]): Map<number, number> {
   const map = new Map<number, number>();
   for (const u of units) {
-    if (typeof u.id === "number" && typeof u.stealth === "number" && u.stealth > 0) map.set(u.id, u.stealth);
+    if (typeof u.id === "number" && typeof u.stealth === "number" && u.stealth > 0) {
+      // 游戏原始表里 stealth <= 1 为被发现距离乘数（如侦察 0.4 = 2.5 倍隐蔽），统一换算为除数倍率
+      const divisor = u.stealth < 1 ? Math.round((1 / u.stealth) * 100) / 100 : u.stealth;
+      map.set(u.id, divisor);
+    }
   }
   return map;
 }

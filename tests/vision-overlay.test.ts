@@ -1,32 +1,61 @@
 import { describe, expect, it } from "vitest";
 
-import { detectVisionAnomalies } from "../src/analysis/visibility";
-import { computeVisionGrid, type VisionGridSpec } from "../src/replay/vision-overlay";
+import { detectVisionAnomalies, hasLineOfSight } from "../src/analysis/visibility";
+import { extractUnitStealthMap } from "../src/integrations/batrace";
+import {
+  computeVisionGrid,
+  rasterizeBuildings,
+  sampleOccluderHeight,
+  type VisionGridSpec,
+} from "../src/replay/vision-overlay";
 import { prepareScene, type SceneFile } from "../src/replay/scene";
 
 function makeGrid(size: number, ridge = false): VisionGridSpec {
   const heights = new Float32Array(size * size);
+  const occluders = new Float32Array(size * size);
   const forests = new Uint8Array(size * size);
+  const built = new Uint8Array(size * size);
   if (ridge) {
     const mid = Math.floor(size / 2);
     for (let z = 0; z < size; z++) {
-      for (let x = mid - 1; x <= mid + 1; x++) heights[z * size + x] = 80;
+      for (let x = mid - 1; x <= mid + 1; x++) {
+        heights[z * size + x] = 80;
+        occluders[z * size + x] = 80;
+      }
     }
   }
-  return { size, bounds: { xmin: 0, xmax: 4000, zmin: 0, zmax: 4000 }, heights, forests };
+  return { size, bounds: { xmin: 0, xmax: 4000, zmin: 0, zmax: 4000 }, heights, occluders, forests, built };
 }
 
-describe("3D 阵营视野覆盖层网格与反外挂盲射异常扫描", () => {
-  it("平地照亮光学半径内网格，山脊阻断地面单位视野而空中无人机可越岭观察", () => {
-    const size = 64;
+describe("3D 真实点亮视野（建筑/林地/地形 256×256 逐格射线）与反外挂盲射扫描", () => {
+  it("实体建筑/机库与山脊阻断地面视野投下真实阴影，高空无人机越岭可见", () => {
+    const size = 128;
     const flat = makeGrid(size, false);
     const outFlat = new Uint8Array(size * size * 4);
     computeVisionGrid(flat, [
       { team: "alpha", x: 1000, y: 3, z: 2000, groundOptics: 1800, radarRange: 0, air: false },
     ], outFlat);
-    const targetIdx = (32 * size + 38) * 4;
+    // 目标格 (x=2400, z=2000 -> gx=76, gz=64) 在空旷平地应点亮
+    const targetIdx = (64 * size + 76) * 4;
     expect(outFlat[targetIdx]).toBeGreaterThan(80);
 
+    // 在观察者与目标之间 (x=1700, z=2000) 放一栋 24m 高大型机库，必须投下阴影阻断地面视野
+    const withHangar = makeGrid(size, false);
+    rasterizeBuildings(withHangar, [
+      { x: 1700, z: 2000, ux: 1, uz: 0, vx: 0, vz: 1, hx: 30, hz: 180, base: 0, top: 24 },
+    ]);
+    const outHangar = new Uint8Array(size * size * 4);
+    computeVisionGrid(withHangar, [
+      { team: "alpha", x: 1000, y: 3, z: 2000, groundOptics: 1800, radarRange: 0, air: false },
+    ], outHangar);
+    expect(outHangar[targetIdx]).toBe(0);
+    // 同一建筑也必须在 hasLineOfSight 中阻断通视
+    expect(hasLineOfSight(
+      { height: () => 0, occluderHeight: (x, z) => sampleOccluderHeight(withHangar, x, z) },
+      1000, 3, 2000, 2400, 3, 2000, false,
+    )).toBe(false);
+
+    // 竖起山脊后地面受阻、高空无人机可见
     const ridge = makeGrid(size, true);
     const outRidge = new Uint8Array(size * size * 4);
     computeVisionGrid(ridge, [
@@ -38,6 +67,17 @@ describe("3D 阵营视野覆盖层网格与反外挂盲射异常扫描", () => {
       { team: "alpha", x: 1000, y: 350, z: 2000, groundOptics: 2400, radarRange: 0, air: true },
     ], outRidge);
     expect(outRidge[targetIdx]).toBeGreaterThan(120);
+  });
+
+  it("BATrace 隐蔽系数（<1 原始乘数）正确换算为隐蔽除数倍率", () => {
+    const map = extractUnitStealthMap([
+      { id: 1, name: "Airborne Recce", stealth: 0.4 },
+      { id: 2, name: "Riflemen", stealth: 0.571 },
+      { id: 3, name: "BTR-82", stealth: 1.0 },
+    ]);
+    expect(map.get(1)).toBeCloseTo(2.5, 2);
+    expect(map.get(2)).toBeCloseTo(1.75, 2);
+    expect(map.get(3)).toBe(1.0);
   });
 
   it("盲射异常检测能抓出无视野远程打击，同时不误报已点亮或开火暴露目标", () => {

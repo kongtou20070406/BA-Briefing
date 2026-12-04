@@ -62,16 +62,21 @@ test("every unit in the table has a model", () => {
   expect(unitModelKinds).toHaveLength(31);
   expect(new Set(unitModelKinds).size).toBe(unitModelKinds.length);
   const used = new Set<string>();
-  for (const row of unitTable.values()) {
-    const kind = modelKindOf(unitClass(row.category, row.role), row.type, row.role);
+  for (const [id, row] of unitTable) {
+    const kind = modelKindOf(unitClass(row.category, row.role), row.type, row.role, id);
     expect(unitModelKinds, `${row.name} → ${kind}`).toContain(kind);
     used.add(kind);
   }
   // 每个模型都至少代表一个单位
   for (const kind of unitModelKinds) expect(used, kind).toContain(kind);
+  // 2S40 Floks 等自行迫榴炮不再误判为方箱迫击炮，MH-6 / SOAR 不再画成双旋翼重型运输机
+  expect(modelKindOf(unitClass(3, 131), UnitType.Vehicle, 131, 635)).toBe("artillery");
+  expect(modelKindOf(unitClass(3, 131), UnitType.Vehicle, 131, 210)).toBe("artillery");
+  expect(modelKindOf(unitClass(5, 72), UnitType.Rotary, 72, 79)).toBe("helicopter");
+  expect(modelKindOf(unitClass(6, 160), UnitType.FixedWing, 160, 301)).toBe("transportPlane");
 });
 
-test("models stay within the modelling budget", () => {
+test("models stay within the modelling budget and normalized canonical bounds", () => {
   for (const kind of unitModelKinds) {
     const model = unitModel(kind);
     const spec = modelSpecs[kind];
@@ -83,7 +88,25 @@ test("models stay within the modelling budget", () => {
     // 地面单位 15～30 像素；空中单位脚下没有光斑托住，可以大一档
     expect(spec.screenPx, kind).toBeGreaterThanOrEqual(15);
     expect(spec.screenPx, kind).toBeLessThanOrEqual(spec.airborne ? 36 : 30);
+    // 所有模型必须已完成三维包络归一化（envelope === 1.0）、水平居中且地面贴地 / 空中居中
+    const box = model.geometry.boundingBox!;
+    const cx = (box.min.x + box.max.x) / 2;
+    const cz = (box.min.z + box.max.z) / 2;
+    const cy = (box.min.y + box.max.y) / 2;
+    expect(Math.abs(cx), `${kind} cx`).toBeLessThan(1e-4);
+    expect(Math.abs(cz), `${kind} cz`).toBeLessThan(1e-4);
+    if (spec.airborne) {
+      expect(Math.abs(cy), `${kind} air cy`).toBeLessThan(1e-4);
+    } else {
+      expect(Math.abs(box.min.y), `${kind} ground minY`).toBeLessThan(1e-4);
+    }
+    expect(model.envelope, `${kind} envelope`).toBeCloseTo(1, 4);
+    expect(model.extent, `${kind} extent`).toBeLessThanOrEqual(1.0001);
   }
+  // 步兵与无人机尺寸严格小于坦克，坦克小于重型战机/轰炸机
+  expect(unitModel("infantry").spec.screenPx).toBeLessThan(unitModel("tank").spec.screenPx);
+  expect(unitModel("rotorDrone").spec.screenPx).toBeLessThan(unitModel("attackHeli").spec.screenPx);
+  expect(unitModel("tank").spec.screenPx).toBeLessThan(unitModel("bomber").spec.screenPx);
   for (const kind of ["assaultInfantry", "specOps"] as const) {
     expect(unitModel(kind).triangles, kind).toBeLessThanOrEqual(200);
   }

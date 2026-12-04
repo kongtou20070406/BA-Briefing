@@ -203,8 +203,8 @@ export class UnitLayer {
     this.viewDistance = viewDistance;
     this.time.value = seconds;
     this.coverCount = 0;
-    // 拉得很远时整体略缩，密集处少些重叠
-    this.density = Math.min(1, Math.max(0.68, 1.12 - worldPerPixel / 40));
+    // 拉得很远时整体略缩，密集编队保持清晰不糊成一团
+    this.density = Math.min(1, Math.max(0.58, 1.08 - worldPerPixel / 30));
     for (const b of this.batches.values()) {
       b.count = 0;
       b.scale = modelScale(b.model, worldPerPixel, this.density);
@@ -237,7 +237,7 @@ export class UnitLayer {
     const air = u.air ?? b.model.spec.airborne;
     if (this.showPads && !u.bare && this.padCount < this.pads.instanceMatrix.count) {
       const k = this.padCount++;
-      const r = size * (air ? 0.42 : 0.72);
+      const r = size * (air ? 0.38 : 0.60);
       this.matrix.makeScale(r, 1, r).setPosition(u.position.x, u.ground + 0.4, u.position.z);
       this.pads.setMatrixAt(k, this.matrix);
       this.pads.setColorAt(k, u.color);
@@ -297,6 +297,7 @@ export class UnitLayer {
         }
       }
     }
+    (this.pads.material as ShaderMaterial).uniforms.uViewDist.value = this.viewDistance;
     this.pads.count = this.padCount;
     this.pads.visible = this.padCount > 0;
     this.pads.instanceMatrix.needsUpdate = true;

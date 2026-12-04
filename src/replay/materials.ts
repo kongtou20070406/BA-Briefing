@@ -54,8 +54,8 @@ void main() {
   mat4 model = modelMatrix * instanceMatrix;
   vOrtho = projectionMatrix[3][3];
   vec3 instOrigin = (model * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-  // 透视模式下按实例到相机的实际距离做部分尺度补偿：保留近大远小的真实空间纵深，同时防止低仰角前景单位膨胀遮屏或远处消失。
-  float perspComp = vOrtho > 0.5 ? 1.0 : mix(1.0, clamp(length(cameraPosition - instOrigin) / max(uViewDist, 1.0), 0.34, 2.3), 0.55);
+  // 透视模式下按实例到相机的实际距离做 78% 尺度归一化补偿：保留轻微纵深感，同时防止近景单位/空中飞机膨胀或远景消失。
+  float perspComp = vOrtho > 0.5 ? 1.0 : mix(1.0, clamp(length(cameraPosition - instOrigin) / max(uViewDist, 1.0), 0.30, 2.6), 0.78);
   vec4 world = model * vec4(position * (uScale * perspComp), 1.0);
   vWorld = world.xyz;
   vNormal = normalize(mat3(model) * normal);
@@ -102,8 +102,8 @@ void main() {
   float hidden = vCover.x * ((1.0 - uCover) + uCoverFlicker * (0.5 + 0.5 * beat));
   // 淡化（残骸）主要落在填充上，亮边保留大半：像藏在树冠下的轮廓，而不是整体变暗
   float alpha = (uFill + 0.3 * max(vTone, 0.0)) * vFade * (1.0 - hidden) + 0.55 * rim * uRim * mix(vFade, 1.0, 0.5) * (1.0 - 0.5 * hidden);
-  // 地面单位底部渐隐，像从地面投出来的影像
-  alpha *= mix(1.0, mix(0.45, 1.0, smoothstep(0.0, 0.14, vHeight)), uGrounded);
+  // 地面单位底部渐隐，像从地面投出来的影像（模型已按三维包络归一化，0.12 对应统一底部高度带）
+  alpha *= mix(1.0, mix(0.45, 1.0, smoothstep(0.0, 0.12, vHeight)), uGrounded);
   gl_FragColor = vec4(color, clamp(alpha, 0.0, 1.0));
   #include <colorspace_fragment>
 }`;
@@ -189,6 +189,7 @@ uniform float uReplayTime;
 varying vec3 vNormal;
 varying vec4 vGarrison;
 varying float vLocalY;
+varying vec2 vWorldXZ;
 void main() {
   #ifdef DESTROYED_BUILDING
     bool visible = uReplayTime >= destroyedAt;
@@ -207,6 +208,7 @@ void main() {
   vNormal = normalize(mat3(model) * normal);
   vGarrison = garrison;
   vLocalY = position.y;
+  vWorldXZ = world.xz;
   gl_Position = projectionMatrix * viewMatrix * world;
 }`;
 
@@ -215,10 +217,17 @@ ${lighting}
 uniform vec3 uSide;
 uniform vec3 uRoof;
 uniform float uTint;
+uniform vec4 uBounds;
+uniform vec3 uBackground;
 varying vec3 vNormal;
 varying vec4 vGarrison;
 varying float vLocalY;
+varying vec2 vWorldXZ;
 void main() {
+  vec2 bSize = uBounds.zw - uBounds.xy;
+  if (bSize.x > 1.0 && bSize.y > 1.0) {
+    if (vWorldXZ.x < uBounds.x || vWorldXZ.x > uBounds.z || vWorldXZ.y < uBounds.y || vWorldXZ.y > uBounds.w) discard;
+  }
   vec3 n = normalize(vNormal);
   vec3 base = mix(uSide, uRoof, smoothstep(0.55, 0.9, n.y));
   vec3 color = lit(base, n);
@@ -226,6 +235,11 @@ void main() {
   vec3 held = lit(vGarrison.rgb, n) * mix(0.95, 1.25, smoothstep(0.55, 0.9, n.y));
   color = mix(color, held, vGarrison.a * uTint);
   color *= mix(0.74, 1.0, smoothstep(0.0, 5.0, vLocalY));
+  if (bSize.x > 1.0 && bSize.y > 1.0) {
+    vec2 q = min(vWorldXZ - uBounds.xy, uBounds.zw - vWorldXZ) / max(bSize.x, bSize.y);
+    float edge = smoothstep(0.0, 0.015, min(q.x, q.y));
+    color = mix(uBackground, color, edge);
+  }
   #ifdef DESTROYED_BUILDING
     gl_FragColor = vec4(color * 0.40, 0.60);
   #else
@@ -234,7 +248,11 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
-export function buildingMaterial(light: LightUniforms, theme: ReplayTheme) {
+export function buildingMaterial(
+  light: LightUniforms,
+  theme: ReplayTheme,
+  bounds?: { xmin: number; zmin: number; xmax: number; zmax: number },
+) {
   const m = new ShaderMaterial({
     uniforms: {
       ...light,
@@ -242,6 +260,8 @@ export function buildingMaterial(light: LightUniforms, theme: ReplayTheme) {
       uSide: { value: new Color(theme.buildings.side) },
       uRoof: { value: new Color(theme.buildings.roof) },
       uTint: { value: theme.garrison.tint },
+      uBounds: { value: bounds ? [bounds.xmin, bounds.zmin, bounds.xmax, bounds.zmax] : [0, 0, 0, 0] },
+      uBackground: { value: new Color(theme.background) },
     },
     vertexShader: buildingVertex,
     fragmentShader: buildingFragment,
@@ -256,6 +276,7 @@ export function buildingMaterial(light: LightUniforms, theme: ReplayTheme) {
       m.uniforms.uSide.value.set(t.buildings.side);
       m.uniforms.uRoof.value.set(t.buildings.roof);
       m.uniforms.uTint.value = t.garrison.tint;
+      m.uniforms.uBackground.value.set(t.background);
     },
   };
 }
@@ -315,6 +336,7 @@ uniform float uGridSpacing;
 uniform vec3 uContour;
 uniform float uContourInterval;
 uniform vec4 uBounds;
+uniform vec2 uElevationSpan;
 uniform sampler2D uCover;
 uniform float uHasCover;
 uniform vec4 uCoverXform;
@@ -389,10 +411,17 @@ void main() {
     }
     color = color * (1.0 - veil) + ink;
   }
-  // 低多边形地形的每个面按坡向明暗，起伏读得出来
+  // 地形坡向阴影与高程层次：用斜射侧光 + 放大水平坡度法线，让缓丘、河谷与高地棱线在沙盘上一眼读出
   vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
   if (n.y < 0.0) n = -n;
-  color *= 1.0 - uRelief * 0.5 + uRelief * 0.65 * max(dot(n, uLightDir), 0.0);
+  vec3 slopeN = normalize(vec3(n.x * 2.15, n.y, n.z * 2.15));
+  vec3 reliefSun = normalize(vec3(-0.66, 0.44, 0.60));
+  float shade = max(dot(slopeN, reliefSun), 0.0);
+  color *= 1.0 - uRelief * 0.42 + uRelief * 0.78 * shade;
+  // 温和的高程明暗梯度：谷地略沉、高地与山脊略提亮，强化高低差层次
+  float elevRange = max(uElevationSpan.y - uElevationSpan.x, 12.0);
+  float elevNorm = clamp((vWorld.y - uElevationSpan.x) / elevRange, 0.0, 1.0);
+  color *= mix(0.88, 1.13, elevNorm);
   // 两级坐标网格：细格在格子小于约 25 像素时淡出，粗格（4 倍间距）一直保留，全图时不会变成方格纸
   vec2 minor = vWorld.xz / uGridSpacing, major = minor / 4.0;
   float minorLine = max(line(minor.x, 1.0), line(minor.y, 1.0));
@@ -400,19 +429,31 @@ void main() {
   float minorFade = 1.0 - smoothstep(0.02, 0.045, fwidth(minor.x));
   float majorFade = 1.0 - smoothstep(0.03, 0.09, fwidth(major.x));
   color = mix(color, uGrid, max(minorLine * 0.4 * minorFade, majorLine * 0.45 * mix(0.55, 1.0, majorFade)));
-  float alt = vWorld.y / uContourInterval;
-  float contour = line(alt, 1.0) * smoothstep(0.02, 0.2, fwidth(alt)) * (1.0 - smoothstep(0.6, 1.2, fwidth(alt)));
-  color = mix(color, uContour, contour * 0.5);
-  // 地图四边渐隐到底色，像一张放在桌上的图
+  // 主/辅两级等高线：拉近时显出半距细等高线，平缓图也能读出坡度
+  float altMajor = vWorld.y / uContourInterval;
+  float altMinor = altMajor * 2.0;
+  float majorContour = line(altMajor, 1.15) * smoothstep(0.012, 0.16, fwidth(altMajor)) * (1.0 - smoothstep(0.55, 1.15, fwidth(altMajor)));
+  float minorContour = line(altMinor, 0.85) * smoothstep(0.015, 0.14, fwidth(altMinor)) * (1.0 - smoothstep(0.32, 0.72, fwidth(altMinor))) * 0.45;
+  color = mix(color, uContour, clamp(max(majorContour * 0.62, minorContour), 0.0, 0.75));
+  // 地图四边利落收边 + 微弱战术台框线，与底座裙墙齐平，避免模糊灰边与悬空碎块
   vec2 size = uBounds.zw - uBounds.xy;
   vec2 q = min(vWorld.xz - uBounds.xy, uBounds.zw - vWorld.xz) / max(size.x, size.y);
-  float edge = smoothstep(0.0, 0.035, min(q.x, q.y));
+  float minQ = min(q.x, q.y);
+  float borderLine = (1.0 - smoothstep(0.0, 0.0022, abs(minQ - 0.006))) * 0.42;
+  color = mix(color, uGrid * 1.45, borderLine);
+  float edge = smoothstep(0.0, 0.012, minQ);
   color = mix(uBackground, color, edge);
   gl_FragColor = vec4(color, 1.0);
   #include <colorspace_fragment>
 }`;
 
-export function terrainMaterial(light: LightUniforms, theme: ReplayTheme, map: Texture, bounds: { xmin: number; zmin: number; xmax: number; zmax: number }) {
+export function terrainMaterial(
+  light: LightUniforms,
+  theme: ReplayTheme,
+  map: Texture,
+  bounds: { xmin: number; zmin: number; xmax: number; zmax: number },
+  elevationSpan: [number, number] = [0, 1],
+) {
   const m = new ShaderMaterial({
     uniforms: {
       uLightDir: light.uLightDir,
@@ -429,6 +470,7 @@ export function terrainMaterial(light: LightUniforms, theme: ReplayTheme, map: T
       uContour: { value: new Color() },
       uContourInterval: { value: 15 },
       uBounds: { value: [bounds.xmin, bounds.zmin, bounds.xmax, bounds.zmax] },
+      uElevationSpan: { value: elevationSpan },
       uCover: { value: null as Texture | null },
       uHasCover: { value: 0 },
       uCoverXform: { value: [0, 0, 0, 0] },
@@ -484,11 +526,12 @@ export function terrainMaterial(light: LightUniforms, theme: ReplayTheme, map: T
   };
 }
 
-/** 脚下光斑：玩家色的柔和圆斑，叠加混合。 */
+/** 脚下光斑：玩家色的柔和圆斑，叠加混合；透视模式下与单位本体共享同一距离补偿，防止光斑错位过大。 */
 export function padMaterial(theme: ReplayTheme) {
   return new ShaderMaterial({
-    uniforms: { uAlpha: { value: theme.unit.pad } },
+    uniforms: { uAlpha: { value: theme.unit.pad }, uViewDist: { value: 1800 } },
     vertexShader: /* glsl */ `
+      uniform float uViewDist;
       attribute float strength;
       varying vec2 vUv;
       varying float vStrength;
@@ -497,7 +540,11 @@ export function padMaterial(theme: ReplayTheme) {
         vUv = uv * 2.0 - 1.0;
         vStrength = strength;
         vColor = instanceColor;
-        gl_Position = projectionMatrix * viewMatrix * modelMatrix * instanceMatrix * vec4(position, 1.0);
+        mat4 model = modelMatrix * instanceMatrix;
+        float isOrtho = projectionMatrix[3][3];
+        vec3 instOrigin = (model * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        float perspComp = isOrtho > 0.5 ? 1.0 : mix(1.0, clamp(length(cameraPosition - instOrigin) / max(uViewDist, 1.0), 0.30, 2.6), 0.78);
+        gl_Position = projectionMatrix * viewMatrix * model * vec4(position * perspComp, 1.0);
       }`,
     fragmentShader: /* glsl */ `
       uniform float uAlpha;

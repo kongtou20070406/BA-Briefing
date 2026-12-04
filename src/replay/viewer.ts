@@ -349,6 +349,8 @@ export class ReplayViewer {
     return {
       bounds: { ...bounds },
       height,
+      rawHeight: terrain.rawHeight,
+      occluderHeight: (x: number, z: number) => this.vision.occluderHeight(x, z),
       forestAt: (x: number, z: number) => terrain.cover?.forest(x, z) ?? 0,
       inBuilding: (x: number, y: number, z: number) => terrain.buildingAt(x, y, z) >= 0,
       minimap: this.map ? base + this.map.entry.slug + "/minimap.jpg" : null,
@@ -387,8 +389,13 @@ export class ReplayViewer {
     this.useTerrain(map, scene);
     if (map && !scene.zones.length) scene.zones = matchZones(map.info, scene.control, scene.zoneCount);
     this.match = new MatchPlayback(scene, { units: this.units, trails: this.trails, projectiles: this.projectiles, effects: this.effects, zones: this.zones, terrain: this.terrain! });
-    const position = this.match.position, terrain = this.terrain!;
-    this.audio.setScene(() => soundEvents(scene, position, (x, z) => terrain.height(x, z)), scene.units);
+    const terrain = this.terrain!;
+    const rawPosition = (u: ReplayScene["units"][number], t: number, out: { x: number; y: number; z: number }) => {
+      if (!sampleTrack(u.track, t, out)) return false;
+      if (!u.air) out.y = terrain.rawHeight(out.x, out.z);
+      return true;
+    };
+    this.audio.setScene(() => soundEvents(scene, rawPosition, (x, z) => terrain.rawHeight(x, z)), scene.units);
     this.observerId = scene.players.some(p => p.id === observer) ? observer : scene.players[0]?.id ?? null;
     this.units.selected = null;
     this.units.hovered = null;
@@ -1203,9 +1210,14 @@ export class ReplayViewer {
     this.projectiles.begin(wpp);
     this.effects.begin(wpp);
     this.terrain?.frame(wpp);
-    if (this.match && this.terrain) this.vision.update(this.match.scene, this.terrain, time);
+    if (this.match && this.terrain) {
+      this.vision.update(this.match.scene, this.terrain, time, this.units.selected, this.units.hovered);
+    }
     this.supplies.draw(time, this.layers.supplies, this.effects);
-    this.match?.draw(time, wpp, this.theme, this.layers);
+    const hidden = this.vision.currentMode === "alpha" || this.vision.currentMode === "bravo"
+      ? this.vision.hiddenUnits
+      : undefined;
+    this.match?.draw(time, wpp, this.theme, this.layers, hidden);
     this.units.end();
     this.trails.end();
     this.projectiles.end();
@@ -1349,8 +1361,11 @@ export class ReplayViewer {
   private labelFrame(time: number, animationTime: number) {
     const scene = this.match?.scene;
     if (!scene || !this.layers.unitLabels) return null;
+    const spotting = this.vision.currentMode === "alpha" || this.vision.currentMode === "bravo"
+      ? this.vision.spotting
+      : undefined;
     return { stage: this.stage, units: this.units, supplies: this.supplies, scene,
-      time, animationTime, styles: this.styles };
+      time, animationTime, styles: this.styles, spotting };
   }
 
   private placeLabels(animationTime: number) {
@@ -1396,7 +1411,17 @@ export class ReplayViewer {
     const card = this.unitCard(id);
     if (card) {
       if (id === this.selected) return;
-      hover.replaceChildren(Object.assign(html("b"), { textContent: card.name }), ` ${card.owner?.label ?? ""} · ${card.playerName} · ${card.status}`);
+      const vis = (this.vision.currentMode === "alpha" || this.vision.currentMode === "bravo")
+        ? this.vision.spotting.get(id)
+        : undefined;
+      const visText = !vis
+        ? ""
+        : vis.state === "hidden"
+          ? " · 未点亮(迷雾)"
+          : vis.state === "firing_exposed"
+            ? ` · 开火暴露(${vis.distance ?? "?"}m)`
+            : ` · 已点亮(${this.match?.scene.byId.get(vis.spotterId ?? -1)?.name ?? "友军"} ${vis.distance ?? "?"}m)`;
+      hover.replaceChildren(Object.assign(html("b"), { textContent: card.name }), ` ${card.owner?.label ?? ""} · ${card.playerName} · ${card.status}${visText}`);
       hover.style.setProperty("--rv-tag", card.owner?.color ?? this.theme.players.neutral);
     } else {
       if (this.badges.showsSupplyTitle(id)) return;

@@ -170,7 +170,8 @@ export function mountReviewPanel(
   function terrainAdapter(): VisibilityTerrain {
     const snap = viewer.surfaceSnapshot();
     return {
-      height: (x, z) => (snap ? snap.height(x, z) : 0),
+      height: (x, z) => (snap ? snap.rawHeight(x, z) : 0),
+      occluderHeight: (x, z) => (snap ? snap.occluderHeight(x, z) : -Infinity),
       forestAt: (x, z) => (snap ? snap.forestAt(x, z) : 0),
       inBuilding: (x, y, z) => (snap ? snap.inBuilding(x, y, z) : false),
     };

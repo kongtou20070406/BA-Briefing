@@ -7,7 +7,6 @@ import {
   buildWarmCurve,
   computeAcousticSend,
   CUE_PROFILES,
-  triggerPhysicalLayer,
 } from "./sound-dsp";
 import { distanceMix, movementCue, movementSpeed, ReplayListener, type MovementCue, type SpatialMix } from "./sound-space";
 import type { Cue, SoundEvent } from "./sound-events";
@@ -87,37 +86,37 @@ export class ReplayAudio {
 
     const subShelf = ctx.createBiquadFilter();
     subShelf.type = "lowshelf";
-    subShelf.frequency.value = 85;
-    subShelf.gain.value = 3.2;
+    subShelf.frequency.value = 90;
+    subShelf.gain.value = 2.0;
 
-    // 轻微削减高压缩样本在 2.6kHz 附近的廉价塑料鼻音
-    const nasalDip = ctx.createBiquadFilter();
-    nasalDip.type = "peaking";
-    nasalDip.frequency.value = 2650;
-    nasalDip.Q.value = 1.25;
-    nasalDip.gain.value = -2.8;
+    // 柔和压平 3.2kHz 刺耳枪爆峰，让连发射击自然耐听
+    const harshDip = ctx.createBiquadFilter();
+    harshDip.type = "peaking";
+    harshDip.frequency.value = 3200;
+    harshDip.Q.value = 1.0;
+    harshDip.gain.value = -1.6;
 
     const airSmooth = ctx.createBiquadFilter();
     airSmooth.type = "highshelf";
-    airSmooth.frequency.value = 7200;
-    airSmooth.gain.value = -1.2;
+    airSmooth.frequency.value = 9500;
+    airSmooth.gain.value = -0.8;
 
     const saturator = ctx.createWaveShaper();
-    saturator.curve = buildWarmCurve(1.45) as Float32Array<ArrayBuffer>;
+    saturator.curve = buildWarmCurve(1.25) as Float32Array<ArrayBuffer>;
     saturator.oversample = "2x";
 
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -12;
-    comp.knee.value = 12;
-    comp.ratio.value = 4.5;
-    comp.attack.value = 0.004;
-    comp.release.value = 0.14;
+    comp.threshold.value = -10;
+    comp.knee.value = 10;
+    comp.ratio.value = 4.0;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.12;
 
     const master = ctx.createGain();
     master.gain.value = this.volume;
 
     // 立体声室外战场山谷卷积混响
-    const ir = buildBattlefieldImpulse(ctx.sampleRate, 2.1);
+    const ir = buildBattlefieldImpulse(ctx.sampleRate, 2.0);
     const irBuf = ctx.createBuffer(2, ir.left.length, ctx.sampleRate);
     irBuf.getChannelData(0).set(ir.left);
     irBuf.getChannelData(1).set(ir.right);
@@ -126,25 +125,25 @@ export class ReplayAudio {
 
     const reverbPre = ctx.createBiquadFilter();
     reverbPre.type = "bandpass";
-    reverbPre.frequency.value = 980;
+    reverbPre.frequency.value = 880;
     reverbPre.Q.value = 0.45;
 
     const reverbReturn = ctx.createGain();
-    reverbReturn.gain.value = 0.62;
+    reverbReturn.gain.value = 0.54;
 
-    // 共享 3 秒粉/褐混合噪声缓冲（供物理合成气浪/尾焰与开阔微风底噪共用）
+    // 共享 3 秒轻柔室外微风底噪（极低电平，仅在播放对局时托底）
     const noiseSamples = buildNoiseSamples(ctx.sampleRate, 3.0);
     const noiseBuf = ctx.createBuffer(1, noiseSamples.length, ctx.sampleRate);
     noiseBuf.getChannelData(0).set(noiseSamples);
 
-    dryBus.connect(subShelf).connect(nasalDip).connect(airSmooth).connect(saturator).connect(comp).connect(master).connect(ctx.destination);
+    dryBus.connect(subShelf).connect(harshDip).connect(airSmooth).connect(saturator).connect(comp).connect(master).connect(ctx.destination);
     reverb.connect(reverbPre).connect(reverbReturn).connect(subShelf);
 
     this.dryBus = dryBus;
     this.reverbBus = reverb;
     this.master = master;
     this.noiseBuffer = noiseBuf;
-    this.masterNodes = [dryBus, subShelf, nasalDip, airSmooth, saturator, comp, master, reverb, reverbPre, reverbReturn];
+    this.masterNodes = [dryBus, subShelf, harshDip, airSmooth, saturator, comp, master, reverb, reverbPre, reverbReturn];
   }
 
   private updateAmbient(active: boolean, viewDistance = 1800) {
@@ -256,7 +255,16 @@ export class ReplayAudio {
     if (loop) gain.gain.setTargetAtTime(trimmedLevel * spatial.gain, ctx.currentTime, .060);
     stereo.pan.value = spatial.pan;
 
-    source.connect(filter).connect(gain).connect(stereo);
+    let lowEq: BiquadFilterNode | null = null;
+    if (profile.lowShelfBoost > 0) {
+      lowEq = ctx.createBiquadFilter();
+      lowEq.type = "lowshelf";
+      lowEq.frequency.value = 110;
+      lowEq.gain.value = profile.lowShelfBoost;
+      source.connect(lowEq).connect(filter).connect(gain).connect(stereo);
+    } else {
+      source.connect(filter).connect(gain).connect(stereo);
+    }
     stereo.connect(this.dryBus);
 
     let wetGain: GainNode | null = null;
@@ -271,6 +279,7 @@ export class ReplayAudio {
     source.onended = () => {
       this.voices.delete(voice);
       source.disconnect();
+      lowEq?.disconnect();
       filter.disconnect();
       gain.disconnect();
       stereo.disconnect();
@@ -292,20 +301,6 @@ export class ReplayAudio {
         gain.gain.linearRampToValueAtTime(0, startAt + duration);
       }
       source.start(startAt, offset, duration);
-      // 同步叠加物理低频冲击与气浪/尾焰分层，消除干瘪塑料感
-      if (this.noiseBuffer) {
-        triggerPhysicalLayer(
-          ctx,
-          this.noiseBuffer,
-          cue,
-          startAt,
-          level * spatial.gain,
-          spatial.cutoff,
-          this.dryBus,
-          this.reverbBus,
-          wet,
-        );
-      }
     }
     return voice;
   }

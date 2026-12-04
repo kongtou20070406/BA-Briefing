@@ -1,4 +1,5 @@
 import { Vector3 } from "three";
+import type { UnitVisibility } from "../analysis/visibility";
 import type { ReplayStage } from "./stage";
 import { layoutBadgeGroups, rectsIntersect, type BadgeCandidate, type LabelRect, type PlacedCell, type PlacedGroup } from "./label-layout";
 import { supplyLabelAt, unitPhase, type ReplayScene, type SceneSupply, type SceneUnit } from "./scene";
@@ -35,6 +36,9 @@ interface BadgeData {
   hovered: boolean;
   scale: number;
   compact: boolean;
+  visState?: UnitVisibility["state"];
+  visDistance?: number | null;
+  spotterName?: string;
   supplyTitle?: { text: string; x: number; y: number };
 }
 type PlacedUnitGroup = PlacedGroup<BadgeData>;
@@ -42,6 +46,7 @@ type PlacedUnitCell = PlacedCell<BadgeData>;
 interface LabelFrame {
   stage: ReplayStage; units: UnitLayer; supplies: SupplyLayer; scene: ReplayScene;
   time: number; animationTime: number; styles: Map<number, PlayerStyle>;
+  spotting?: ReadonlyMap<number, UnitVisibility>;
 }
 
 /** 同一套游戏贴图与屏幕锚点用于交互画布、导出预览和成片。 */
@@ -147,7 +152,7 @@ export class UnitLabels {
   }
 
   private render(ctx: CanvasRenderingContext2D, frame: LabelFrame, reserved: LabelRect[]) {
-    const { stage, units, supplies, scene, time, animationTime, styles } = frame;
+    const { stage, units, supplies, scene, time, animationTime, styles, spotting } = frame;
     this.lastSelectedId = units.selected;
     this.load();
     const dpr = stage.pixelRatio.value;
@@ -205,14 +210,18 @@ export class UnitLabels {
       const soloH = showTitle ? Math.round(scale * (selected ? 73 : 58)) : cellH;
       const team = teamOfPlayer.get(unit.player) ?? "alpha";
       const domain = unit.air ? "air" : "ground";
+      const vis = spotting?.get(unit.id);
+      const visState = vis?.state;
+      const spotterName = vis?.spotterId != null ? scene.byId.get(vis.spotterId)?.name : undefined;
+      const visTag = visState === "hidden" ? "hid" : visState ? "vis" : "own";
       candidates.push({
         id: unit.id,
-        item: { entity: unit, selected, hovered, scale, compact: !showTitle },
-        stackKey: selected || hovered ? null : (compact ? `${team}:${unit.unit}` : `${unit.player}:${unit.unit}`),
+        item: { entity: unit, selected, hovered, scale, compact: !showTitle, visState, visDistance: vis?.distance ?? null, spotterName },
+        stackKey: selected || hovered ? null : (compact ? `${team}:${visTag}:${unit.unit}` : `${unit.player}:${visTag}:${unit.unit}`),
         stackRadius,
-        groupKey: selected || hovered ? null : `${team}:${domain}`,
+        groupKey: selected || hovered ? null : `${team}:${domain}:${visTag}`,
         groupRadius: unit.air ? Math.round(groupRadius * 0.65) : groupRadius,
-        priority: selected ? 3 : hovered ? 2 : 1,
+        priority: selected ? 3 : hovered ? 2 : visState === "hidden" ? 0 : 1,
         tieBreaker: unit.cost ?? 0,
         anchorX: x,
         anchorY: y,
@@ -338,9 +347,12 @@ export class UnitLabels {
     transporting: boolean,
   ) {
     const { item, x, y, members, extraCount } = cell;
-    const { entity, selected, scale, compact } = item;
-    const color = "player" in entity ? styles.get(entity.player)?.color ?? "#ddd" : selected ? "#fff" : "#bcc6ce";
+    const { entity, selected, scale, compact, visState, visDistance, spotterName } = item;
+    const isHidden = visState === "hidden";
+    const baseColor = "player" in entity ? styles.get(entity.player)?.color ?? "#ddd" : selected ? "#fff" : "#bcc6ce";
+    const color = isHidden && !selected ? "#64748b" : baseColor;
     ctx.save();
+    if (isHidden && !selected) ctx.globalAlpha *= 0.36;
     ctx.translate(x, y);
     ctx.scale(scale, scale);
     const draw = (name: string, x: number, y: number, w: number, h: number, tint?: string) => {
@@ -448,6 +460,13 @@ export class UnitLabels {
       ctx.arc(23, -5, 2.75, 0, 2 * Math.PI);
       ctx.fill();
     }
+    // 单阵营视野模式下，已点亮敌军左下角标亮青/琥珀点，未点亮敌军则整体半透明幽灵化
+    if (visState === "spotted" || visState === "firing_exposed") {
+      ctx.fillStyle = visState === "firing_exposed" ? "#ffb03b" : "#49f2ff";
+      ctx.beginPath();
+      ctx.arc(-22, -6, 3.1, 0, 2 * Math.PI);
+      ctx.fill();
+    }
     if (members.length > 1) {
       drawCornerPill(`×${members.length}`, 22, -8, color, "#ffffff");
     }
@@ -455,13 +474,20 @@ export class UnitLabels {
       drawCornerPill(`+${extraCount}`, -21, -8, "#8aa0b8", "#dce6f2");
     }
     if (!inStrip && !compact) {
-      title(members.length > 1 ? `${unit.name} ×${members.length}` : unit.name, -44, "#fff");
+      title(members.length > 1 ? `${unit.name} ×${members.length}` : unit.name, -44, isHidden ? "#94a3b8" : "#fff");
     }
     if (selected) {
       const hp = state.health == null ? "血量未知" : `${Math.round(state.health * 10) / 10}/${state.maxHealth ?? "?"} HP`;
       const stress = level !== null ? ` · ${stressNames[level]}` : state.stressImmune ? " · 不受压制" : "";
       const cost = unit.cost == null ? "" : `${unit.cost} Pts · `;
-      title(cost + hp + stress, -58, level ? stressColors[level] : "#dce8ec");
+      const spotTag = visState === "hidden"
+        ? " · 未点亮(迷雾)"
+        : visState === "firing_exposed"
+          ? ` · 开火暴露${visDistance ? ` ${visDistance}m` : ""}`
+          : visState === "spotted"
+            ? ` · 已点亮${spotterName ? `(${spotterName}` : "("}${visDistance ? ` ${visDistance}m)` : ")"}`
+            : "";
+      title(cost + hp + stress + spotTag, -58, visState === "hidden" ? "#94a3b8" : level ? stressColors[level] : "#dce8ec");
     }
     ctx.restore();
     return !!level;

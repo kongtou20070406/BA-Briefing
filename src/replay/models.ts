@@ -39,36 +39,36 @@ export interface ModelSpec {
 }
 
 export const modelSpecs: Record<ModelKind, ModelSpec> = {
-  recon: { kind: "recon", label: "侦察", cue: "低矮轻车上立一根桅杆，顶端是一对亮色镜筒", parts: ["楔形车体", "桅杆", "双目镜筒"], airborne: false, screenPx: 20, minWorld: 6 },
-  infantry: { kind: "infantry", label: "步兵", cue: "三名步枪手组成三角队形", parts: ["领队", "左翼步枪手", "右翼步枪手"], airborne: false, screenPx: 18, minWorld: 5 },
-  assaultInfantry: { kind: "assaultInfantry", label: "突击步兵", cue: "四人组成前窄后宽的楔形，领队持亮色重武器", parts: ["领队", "前排僚员", "左翼步枪手", "右翼步枪手", "重武器"], airborne: false, screenPx: 21, minWorld: 6 },
-  sniperTeam: { kind: "sniperTeam", label: "狙击小组", cue: "射手与观察手伏低，亮色狙击枪管向前伸出", parts: ["射手", "观察手", "狙击枪管"], airborne: false, screenPx: 19, minWorld: 5 },
-  manpadsTeam: { kind: "manpadsTeam", label: "便携防空", cue: "双人小组，射手肩上的亮色发射筒陡斜向上", parts: ["射手", "僚员", "肩扛发射筒"], airborne: false, screenPx: 20, minWorld: 5 },
-  atgmTeam: { kind: "atgmTeam", label: "反坦克小组", cue: "两人前方架着三脚架与水平的亮色长筒", parts: ["射手", "僚员", "三脚架", "反坦克发射筒"], airborne: false, screenPx: 20, minWorld: 5 },
-  specOps: { kind: "specOps", label: "特种部队", cue: "四人紧凑地排成菱形，领队戴亮色夜视镜，两翼持枪", parts: ["领队", "左翼队员", "右翼队员", "后卫", "夜视镜", "两翼步枪"], airborne: false, screenPx: 20, minWorld: 5 },
-  tank: { kind: "tank", label: "坦克", cue: "低宽车体与履带侧裙，长炮管水平伸出车首", parts: ["车体", "履带侧裙", "带尾舱的炮塔", "炮管与制退器"], airborne: false, screenPx: 25, minWorld: 10 },
-  ifv: { kind: "ifv", label: "步战", cue: "倾斜首上装甲，小炮塔一侧是光学瞄具，另一侧是亮色导弹箱", parts: ["车体与首上装甲", "小炮塔", "短炮", "光学瞄具", "导弹箱"], airborne: false, screenPx: 22, minWorld: 8 },
-  transport: { kind: "transport", label: "运输", cue: "前置驾驶室加一节篷布货厢，没有武器", parts: ["底盘", "驾驶室", "篷布货厢"], airborne: false, screenPx: 22, minWorld: 8 },
-  supply: { kind: "supply", label: "补给", cue: "前置驾驶室，后面堆着三只亮色货箱", parts: ["底盘", "驾驶室", "下层货箱 ×2", "上层货箱"], airborne: false, screenPx: 22, minWorld: 8 },
-  airDefense: { kind: "airDefense", label: "远程防空", cue: "两枚亮色导弹陡峭地斜指天空，车尾立雷达板", parts: ["车体", "转台", "双联导弹", "雷达板"], airborne: false, screenPx: 23, minWorld: 9 },
-  artillery: { kind: "artillery", label: "火炮", cue: "后置大方炮塔，长炮管低角度扬起越过车首", parts: ["车体", "后置炮塔", "扬起的炮管"], airborne: false, screenPx: 26, minWorld: 11 },
-  tacticalMissile: { kind: "tacticalMissile", label: "战术导弹车", cue: "四轴长底盘，车尾架起一枚带锥形弹头的大型亮色导弹", parts: ["长底盘", "四轴轮组", "驾驶室", "起竖架", "弹道导弹"], airborne: false, screenPx: 28, minWorld: 13 },
+  recon: { kind: "recon", label: "侦察", cue: "低矮轻车上立一根桅杆，顶端是一对亮色镜筒", parts: ["楔形车体", "桅杆", "双目镜筒"], airborne: false, screenPx: 19, minWorld: 6.5 },
+  infantry: { kind: "infantry", label: "步兵", cue: "三名步枪手组成三角队形", parts: ["领队", "左翼步枪手", "右翼步枪手"], airborne: false, screenPx: 17, minWorld: 5.5 },
+  assaultInfantry: { kind: "assaultInfantry", label: "突击步兵", cue: "四人组成前窄后宽的楔形，领队持亮色重武器", parts: ["领队", "前排僚员", "左翼步枪手", "右翼步枪手", "重武器"], airborne: false, screenPx: 18, minWorld: 6 },
+  sniperTeam: { kind: "sniperTeam", label: "狙击小组", cue: "射手与观察手伏低，亮色狙击枪管向前伸出", parts: ["射手", "观察手", "狙击枪管"], airborne: false, screenPx: 16, minWorld: 5 },
+  manpadsTeam: { kind: "manpadsTeam", label: "便携防空", cue: "双人小组，射手肩上的亮色发射筒陡斜向上", parts: ["射手", "僚员", "肩扛发射筒"], airborne: false, screenPx: 16, minWorld: 5 },
+  atgmTeam: { kind: "atgmTeam", label: "反坦克小组", cue: "两人前方架着三脚架与水平的亮色长筒", parts: ["射手", "僚员", "三脚架", "反坦克发射筒"], airborne: false, screenPx: 17, minWorld: 5.5 },
+  specOps: { kind: "specOps", label: "特种部队", cue: "四人紧凑地排成菱形，领队戴亮色夜视镜，两翼持枪", parts: ["领队", "左翼队员", "右翼队员", "后卫", "夜视镜", "两翼步枪"], airborne: false, screenPx: 18, minWorld: 5.5 },
+  tank: { kind: "tank", label: "坦克", cue: "低宽车体与履带侧裙，长炮管水平伸出车首", parts: ["车体", "履带侧裙", "带尾舱的炮塔", "炮管与制退器"], airborne: false, screenPx: 24, minWorld: 10 },
+  ifv: { kind: "ifv", label: "步战", cue: "倾斜首上装甲，小炮塔一侧是光学瞄具，另一侧是亮色导弹箱", parts: ["车体与首上装甲", "小炮塔", "短炮", "光学瞄具", "导弹箱"], airborne: false, screenPx: 21, minWorld: 8.5 },
+  transport: { kind: "transport", label: "运输", cue: "前置驾驶室加一节篷布货厢，没有武器", parts: ["底盘", "驾驶室", "篷布货厢"], airborne: false, screenPx: 21, minWorld: 8 },
+  supply: { kind: "supply", label: "补给", cue: "前置驾驶室，后面堆着三只亮色货箱", parts: ["底盘", "驾驶室", "下层货箱 ×2", "上层货箱"], airborne: false, screenPx: 21, minWorld: 8 },
+  airDefense: { kind: "airDefense", label: "远程防空", cue: "两枚亮色导弹陡峭地斜指天空，车尾立雷达板", parts: ["车体", "转台", "双联导弹", "雷达板"], airborne: false, screenPx: 23, minWorld: 9.5 },
+  artillery: { kind: "artillery", label: "火炮", cue: "后置大方炮塔，长炮管低角度扬起越过车首", parts: ["车体", "后置炮塔", "扬起的炮管"], airborne: false, screenPx: 25, minWorld: 11 },
+  tacticalMissile: { kind: "tacticalMissile", label: "战术导弹车", cue: "四轴长底盘，车尾架起一枚带锥形弹头的大型亮色导弹", parts: ["长底盘", "四轴轮组", "驾驶室", "起竖架", "弹道导弹"], airborne: false, screenPx: 26, minWorld: 12.5 },
   helicopter: { kind: "helicopter", label: "直升机", cue: "亮色交叉桨叶压在尖头机身上，后拖细尾梁", parts: ["机身", "尾梁与尾翼", "交叉旋翼"], airborne: true, screenPx: 27, minWorld: 16 },
-  jet: { kind: "jet", label: "固定翼", cue: "后掠三角翼与尖机身组成箭头，带一片垂尾", parts: ["机身", "三角翼", "垂尾"], airborne: true, screenPx: 30, minWorld: 18 },
-  atgmCarrier: { kind: "atgmCarrier", label: "反坦克车", cue: "低矮轻车顶上一根短支柱，架着一对朝前的亮色长发射筒", parts: ["轻车体", "支柱", "双联发射筒"], airborne: false, screenPx: 20, minWorld: 6.5 },
-  mlrs: { kind: "mlrs", label: "火箭炮", cue: "驾驶室后方斜举一只窄长的发射箱，前端压过驾驶室，箱口一面发亮", parts: ["底盘", "驾驶室", "发射箱", "亮色箱口"], airborne: false, screenPx: 24, minWorld: 10 },
-  mortar: { kind: "mortar", label: "迫击炮", cue: "方箱车体中部竖起一根粗短的亮色炮管，仰角约 60°", parts: ["车体", "炮座", "粗短炮管"], airborne: false, screenPx: 22, minWorld: 7 },
-  shorad: { kind: "shorad", label: "近程防空", cue: "炮塔两侧各有一只上扬的亮色发射箱，顶部有雷达板和光学瞄具", parts: ["车体与首上装甲", "炮塔与横轴", "发射箱 ×2", "雷达板", "光学瞄具"], airborne: false, screenPx: 23, minWorld: 8 },
+  jet: { kind: "jet", label: "固定翼", cue: "后掠三角翼与尖机身组成箭头，带一片垂尾", parts: ["机身", "三角翼", "垂尾"], airborne: true, screenPx: 29, minWorld: 18 },
+  atgmCarrier: { kind: "atgmCarrier", label: "反坦克车", cue: "低矮轻车顶上一根短支柱，架着一对朝前的亮色长发射筒", parts: ["轻车体", "支柱", "双联发射筒"], airborne: false, screenPx: 19, minWorld: 6.5 },
+  mlrs: { kind: "mlrs", label: "火箭炮", cue: "驾驶室后方斜举一只窄长的发射箱，前端压过驾驶室，箱口一面发亮", parts: ["底盘", "驾驶室", "发射箱", "亮色箱口"], airborne: false, screenPx: 23, minWorld: 10 },
+  mortar: { kind: "mortar", label: "迫击炮", cue: "方箱车体中部竖起一根粗短的亮色炮管，仰角约 60°", parts: ["车体", "炮座", "粗短炮管"], airborne: false, screenPx: 20, minWorld: 7 },
+  shorad: { kind: "shorad", label: "近程防空", cue: "炮塔两侧各有一只上扬的亮色发射箱，顶部有雷达板和光学瞄具", parts: ["车体与首上装甲", "炮塔与横轴", "发射箱 ×2", "雷达板", "光学瞄具"], airborne: false, screenPx: 22, minWorld: 8.5 },
   attackHeli: { kind: "attackHeli", label: "武装直升机", cue: "窄长机身伸出一对短翼，翼下挂两只亮色武器吊舱", parts: ["窄机身", "尾梁与尾翼", "交叉旋翼", "短翼", "武器吊舱 ×2"], airborne: true, screenPx: 27, minWorld: 16 },
-  heavyTransportHeli: { kind: "heavyTransportHeli", label: "重型直升机", cue: "长方形货舱上方，机首和机尾各有一副交叉旋翼", parts: ["重型货舱", "前后桨塔", "前旋翼", "后旋翼"], airborne: true, screenPx: 33, minWorld: 25 },
-  attackJet: { kind: "attackJet", label: "攻击机", cue: "宽厚的梯形机翼下挂亮色武器，平尾两端各有一片垂尾", parts: ["机身", "梯形机翼", "翼下挂架", "平尾", "双垂尾"], airborne: true, screenPx: 30, minWorld: 18 },
-  transportPlane: { kind: "transportPlane", label: "运输机", cue: "宽大的货舱、高翼下四个亮色发动机和高 T 形尾翼", parts: ["货舱机身", "上单翼", "发动机 ×4", "垂尾", "高置平尾"], airborne: true, screenPx: 36, minWorld: 40 },
-  bomber: { kind: "bomber", label: "轰炸机", cue: "长机身配大展弦比后掠翼，翼下四个亮色发动机短舱", parts: ["机身", "后掠翼", "发动机短舱 ×4", "垂尾"], airborne: true, screenPx: 36, minWorld: 40 },
-  reconFoot: { kind: "reconFoot", label: "侦察（徒步）", cue: "两名侦察兵前后错开，领队举着亮色双筒望远镜", parts: ["领队", "僚员", "双筒望远镜"], airborne: false, screenPx: 17, minWorld: 5 },
-  reconTank: { kind: "reconTank", label: "侦察（坦克）", cue: "坦克的车体与长炮管，炮塔上加一根顶着亮色镜筒的桅杆", parts: ["车体", "履带侧裙", "带尾舱的炮塔", "炮管与制退器", "桅杆", "双目镜筒"], airborne: false, screenPx: 25, minWorld: 10 },
-  reconIfv: { kind: "reconIfv", label: "侦察（步战）", cue: "步战的高车体、小炮塔和短炮，车顶立一根带亮色镜筒的桅杆", parts: ["车体与首上装甲", "小炮塔", "短炮", "光学瞄具", "桅杆", "双目镜筒"], airborne: false, screenPx: 22, minWorld: 8 },
-  drone: { kind: "drone", label: "无人机", cue: "细长机身配一副平直的长翼和 V 形尾翼，机头下挂亮色光电球", parts: ["机身", "平直长翼", "V 形尾翼", "光电球"], airborne: true, screenPx: 27, minWorld: 14 },
-  rotorDrone: { kind: "rotorDrone", label: "无人直升机", cue: "细长吊舱与尾梁，机背有一副旋翼，机鼻下有亮色光电球", parts: ["吊舱机身", "尾梁与尾翼", "滑橇", "主旋翼", "侧挂架", "光电球"], airborne: true, screenPx: 22, minWorld: 5 },
+  heavyTransportHeli: { kind: "heavyTransportHeli", label: "重型直升机", cue: "长方形货舱上方，机首和机尾各有一副交叉旋翼", parts: ["重型货舱", "前后桨塔", "前旋翼", "后旋翼"], airborne: true, screenPx: 31, minWorld: 24 },
+  attackJet: { kind: "attackJet", label: "攻击机", cue: "宽厚的梯形机翼下挂亮色武器，平尾两端各有一片垂尾", parts: ["机身", "梯形机翼", "翼下挂架", "平尾", "双垂尾"], airborne: true, screenPx: 29, minWorld: 18 },
+  transportPlane: { kind: "transportPlane", label: "运输机", cue: "宽大的货舱、高翼下四个亮色发动机和高 T 形尾翼", parts: ["货舱机身", "上单翼", "发动机 ×4", "垂尾", "高置平尾"], airborne: true, screenPx: 34, minWorld: 34 },
+  bomber: { kind: "bomber", label: "轰炸机", cue: "长机身配大展弦比后掠翼，翼下四个亮色发动机短舱", parts: ["机身", "后掠翼", "发动机短舱 ×4", "垂尾"], airborne: true, screenPx: 34, minWorld: 34 },
+  reconFoot: { kind: "reconFoot", label: "侦察（徒步）", cue: "两名侦察兵前后错开，领队举着亮色双筒望远镜", parts: ["领队", "僚员", "双筒望远镜"], airborne: false, screenPx: 16, minWorld: 5 },
+  reconTank: { kind: "reconTank", label: "侦察（坦克）", cue: "坦克的车体与长炮管，炮塔上加一根顶着亮色镜筒的桅杆", parts: ["车体", "履带侧裙", "带尾舱的炮塔", "炮管与制退器", "桅杆", "双目镜筒"], airborne: false, screenPx: 24, minWorld: 10 },
+  reconIfv: { kind: "reconIfv", label: "侦察（步战）", cue: "步战的高车体、小炮塔和短炮，车顶立一根带亮色镜筒的桅杆", parts: ["车体与首上装甲", "小炮塔", "短炮", "光学瞄具", "桅杆", "双目镜筒"], airborne: false, screenPx: 21, minWorld: 8.5 },
+  drone: { kind: "drone", label: "无人机", cue: "细长机身配一副平直的长翼和 V 形尾翼，机头下挂亮色光电球", parts: ["机身", "平直长翼", "V 形尾翼", "光电球"], airborne: true, screenPx: 24, minWorld: 13 },
+  rotorDrone: { kind: "rotorDrone", label: "无人直升机", cue: "细长吊舱与尾梁，机背有一副旋翼，机鼻下有亮色光电球", parts: ["吊舱机身", "尾梁与尾翼", "滑橇", "主旋翼", "侧挂架", "光电球"], airborne: true, screenPx: 17, minWorld: 6 },
   other: { kind: "other", label: "其他", cue: "六角底座上悬一枚菱形，表示无法归类的单位", parts: ["六角底座", "菱形标记"], airborne: false, screenPx: 15, minWorld: 5 },
   missile: { kind: "missile", label: "导弹", cue: "细长白色弹体，四片尾翼，弹头发亮", parts: ["弹体", "发亮的弹头", "十字尾翼"], airborne: true, screenPx: 17, minWorld: 5 },
   bomb: { kind: "bomb", label: "航弹", cue: "粗短的水滴形弹体，红色弹头朝下坠落", parts: ["弹体", "发亮的弹头", "尾锥与尾翼"], airborne: true, screenPx: 14, minWorld: 3 },
@@ -553,33 +553,58 @@ export interface UnitModel {
   spec: ModelSpec;
   geometry: BufferGeometry;
   triangles: number;
-  /** 俯视下最长边（模型单位），用于换算屏幕尺寸。 */
+  /** 归一化后的俯视水平最长边（<= 1.0），用于光斑、点选半径与轨迹头过渡。 */
   extent: number;
-  /** 包围球半径（模型单位），用于选中圈和点选。 */
+  /** 归一化后的三维视觉包络尺度（恒为 1.0），确保细高/窄长/紧凑兵种视觉体积一致。 */
+  envelope: number;
+  /** 包围球半径（归一化模型单位），用于选中圈和图鉴取景。 */
   radius: number;
 }
 
 const cache = new Map<ModelKind, UnitModel>();
 
+/**
+ * 归一化几何体：
+ * 1. 水平 XZ 严格居中，消除光斑、选中圈与旋转轴偏移；
+ * 2. 地面单位严格贴地（minY = 0），空中单位与射弹严格垂直居中（centerY = 0）；
+ * 3. 按三维视觉包络 max(size.x, size.z, size.y * 1.45) 统一缩放到 1.0 单位，
+ *    杜绝徒步小队、便携防空、侦察桅杆等紧凑/偏高模型被水平 extent 放大成“比坦克高两倍”的异常比例。
+ */
+function normalizeModelGeometry(geometry: BufferGeometry, airborne: boolean) {
+  geometry.computeBoundingBox();
+  const raw = geometry.boundingBox!;
+  const rawSize = raw.getSize(new Vector3());
+  const cx = (raw.min.x + raw.max.x) / 2;
+  const cz = (raw.min.z + raw.max.z) / 2;
+  const cy = airborne ? (raw.min.y + raw.max.y) / 2 : raw.min.y;
+  geometry.translate(-cx, -cy, -cz);
+  const norm = Math.max(rawSize.x, rawSize.z, rawSize.y * 1.45, 1e-4);
+  const inv = 1 / norm;
+  geometry.scale(inv, inv, inv);
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+}
+
 export function unitModel(kind: ModelKind): UnitModel {
   let model = cache.get(kind);
   if (model) return model;
+  const spec = modelSpecs[kind];
   const geometry = mergeGeometries(partsOf(kind).map(finish));
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
+  normalizeModelGeometry(geometry, spec.airborne);
   const size = geometry.boundingBox!.getSize(new Vector3());
   model = {
-    spec: modelSpecs[kind],
+    spec,
     geometry,
     triangles: geometry.getAttribute("position").count / 3,
     extent: Math.max(size.x, size.z),
+    envelope: Math.max(size.x, size.z, size.y * 1.45),
     radius: geometry.boundingSphere!.radius,
   };
   cache.set(kind, model);
   return model;
 }
 
-/** 世界坐标下模型的缩放：按屏幕像素换算，拉近到接近实物大小后不再缩小。 */
+/** 世界坐标下模型的统一缩放：几何已按三维视觉包络归一化到 1.0，直接按兵种规范的屏幕像素与近看下限缩放。 */
 export function modelScale(model: UnitModel, worldPerPixel: number, density = 1) {
-  return Math.max(model.spec.screenPx * density * worldPerPixel, model.spec.minWorld) / model.extent;
+  return Math.max(model.spec.screenPx * density * worldPerPixel, model.spec.minWorld) / model.envelope;
 }

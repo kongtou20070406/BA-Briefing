@@ -39,10 +39,36 @@ export function maxSpeedOf(type: number) {
 export const isAirborneType = (type: number) => type === UnitType.Rotary || type === UnitType.FixedWing;
 
 /**
- * 画哪个模型：先按 Type 分出徒步、旋翼、固定翼，再在车辆里按 Role 细分。role 未知时传 -1。
+ * 少数单位在游戏数据表中的 Role 与实际外形差异明显（如 2S40 Floks / Vena / Nona 系列为轮式/炮塔自行迫榴炮而非方箱迫击炮，
+ * MH-6 / SOAR 黑鹰为常规单旋翼而非双旋翼重型运输直升机，AC-130 为四发炮艇机，Stryker MGS 为 105mm 炮塔机动炮），
+ * 这里按单位表 ID 精确覆写模型外形，同时保持缺省 unitId 时与原按 Role 分派完全兼容。
+ */
+const UNIT_MODEL_OVERRIDES: Readonly<Record<number, UnitClass | UnitVariant>> = {
+  // 自行迫榴炮（长身管炮塔/卡车底盘，视觉更接近自行火炮而非高仰角方箱迫击炮）
+  207: "artillery", // 2S9 Nona-S
+  210: "artillery", // 2S31 Vena
+  218: "artillery", // 2S23 Nona-SVK
+  382: "artillery", // 2S39 Magnolia
+  635: "artillery", // 2S40 Floks
+  // 扫雷破障两栖履带车（非迫击炮）
+  391: "ifv", // AAVP MICLIC
+  // 105mm 炮塔机动炮（非反坦克导弹车）
+  24: "tank", // Stryker MGS
+  // 轻/中型特种运输直升机（单旋翼，非双旋翼重型 CH-47 / Mi-26）
+  79: "helicopter", // MH-6 Little Bird
+  260: "helicopter", // MH-60X Silent Hawk
+  262: "helicopter", // MH-60M SOAR
+  273: "helicopter", // Ka-29
+  // 四发螺旋桨炮艇机（C-130 机体，非双垂尾 A-10）
+  301: "transportPlane", // AC-130
+};
+
+/**
+ * 画哪个模型：先按单位 ID 纠偏少数外形特例，再按 Type 分出徒步、旋翼、固定翼，再在车辆里按 Role 细分。role 未知时传 -1。
  * 舰船和其余无法归类的单位用“其他”的标记。
  */
-export function modelKindOf(kind: UnitClass, type: number, role: number): UnitClass | UnitVariant {
+export function modelKindOf(kind: UnitClass, type: number, role: number, unitId?: number): UnitClass | UnitVariant {
+  if (unitId !== undefined && unitId in UNIT_MODEL_OVERRIDES) return UNIT_MODEL_OVERRIDES[unitId];
   switch (type) {
     case UnitType.Foot:
       if (role === Role.Sniper) return "sniperTeam";

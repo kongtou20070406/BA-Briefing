@@ -105,3 +105,37 @@ test("destruction darkens only the recorded instance and keeps it available for 
   expect(batch.geometry.getAttribute("destroyedAt").getX(index)).toBe(Infinity);
   terrain.dispose();
 });
+
+test("off-map buildings are culled outside playable bounds and relief exaggeration keeps raw garrison/LOS heights consistent", async () => {
+  const info: MapInfo = JSON.parse((await read("airport/map.json")).toString());
+  const bytes = await read("airport/buildings.glb");
+  const templates = await loadBuildingTemplates(Uint8Array.from(bytes).buffer);
+  const rawTotal = templates.reduce((sum, t) => sum + t.matrices.length, 0);
+  const terrain = heightfieldTerrain(lightUniforms(briefingTheme), briefingTheme, {
+    bounds: info.bounds,
+    segments: 8,
+    heightAt: (x, z) => 100 + Math.sin(x * 0.001) * 18 + Math.cos(z * 0.001) * 18,
+    map: new DataTexture(),
+    templates,
+  });
+  // Airport 含大量边界外远景房区（~34%），必须全部剔除
+  expect(terrain.buildings).toBeLessThan(rawTotal);
+  expect(terrain.reliefScale).toBeGreaterThan(1.4);
+  for (let i = 0; i < terrain.buildings; i++) {
+    const f = terrain.building(i)!;
+    expect(f.x).toBeGreaterThanOrEqual(info.bounds.xmin);
+    expect(f.x).toBeLessThanOrEqual(info.bounds.xmax);
+    expect(f.z).toBeGreaterThanOrEqual(info.bounds.zmin);
+    expect(f.z).toBeLessThanOrEqual(info.bounds.zmax);
+    // 原始游戏高度仍可准确命中驻守判定
+    const rawMidY = (f.rawBase! + f.rawTop!) / 2;
+    expect(terrain.buildingAt(f.x, rawMidY, f.z)).toBeGreaterThanOrEqual(0);
+  }
+  // 空中抬升 liftY 严格保持离地高度不变
+  const x = (info.bounds.xmin + info.bounds.xmax) / 2;
+  const z = (info.bounds.zmin + info.bounds.zmax) / 2;
+  const rawG = terrain.rawHeight(x, z);
+  const visG = terrain.height(x, z);
+  expect(terrain.liftY(x, rawG + 50, z) - visG).toBeCloseTo(50, 4);
+  terrain.dispose();
+});
