@@ -35,9 +35,30 @@ describe("3D 真实点亮视野（建筑/林地/地形 256×256 逐格射线）�
     computeVisionGrid(flat, [
       { team: "alpha", x: 1000, y: 3, z: 2000, groundOptics: 1800, radarRange: 0, air: false },
     ], outFlat);
-    // 目标格 (x=2400, z=2000 -> gx=76, gz=64) 在空旷平地应点亮
+    // 目标格 (x=2400, z=2000 -> gx=76, gz=64) 在空旷平地应落在敞开直视高档（>155）
     const targetIdx = (64 * size + 76) * 4;
-    expect(outFlat[targetIdx]).toBeGreaterThan(80);
+    expect(outFlat[targetIdx]).toBeGreaterThan(155);
+
+    // 林地格应落在中间隐蔽衰减档（0 < val <= 136），区别于敞开直视区与硬遮挡盲区
+    const forested = makeGrid(size, false);
+    for (let z = 60; z <= 68; z++) {
+      for (let x = 74; x <= 78; x++) forested.forests[z * size + x] = 220;
+    }
+    const outForest = new Uint8Array(size * size * 4);
+    computeVisionGrid(forested, [
+      { team: "alpha", x: 1000, y: 3, z: 2000, groundOptics: 1800, radarRange: 0, air: false },
+    ], outForest);
+    expect(outForest[targetIdx]).toBeGreaterThan(20);
+    expect(outForest[targetIdx]).toBeLessThanOrEqual(136);
+
+    // 防空雷达单位应写入 A 通道雷达包络（独立于地面光学通道）
+    const outRadar = new Uint8Array(size * size * 4);
+    computeVisionGrid(flat, [
+      { team: "alpha", x: 1000, y: 3, z: 2000, groundOptics: 1350, radarRange: 3000, air: false },
+    ], outRadar);
+    const farRadarIdx = (64 * size + 102) * 4; // ~2200m，超出地面光学但落在雷达范围内
+    expect(outRadar[farRadarIdx]).toBe(0);
+    expect(outRadar[farRadarIdx + 3]).toBeGreaterThan(150);
 
     // 在观察者与目标之间 (x=1700, z=2000) 放一栋 24m 高大型机库，必须投下阴影阻断地面视野
     const withHangar = makeGrid(size, false);

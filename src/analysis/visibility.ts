@@ -11,6 +11,8 @@ export interface VisibilityTerrain {
   occluderHeight?(x: number, z: number): number;
   forestAt?(x: number, z: number): number;
   inBuilding?(x: number, y: number, z: number): boolean;
+  /** 若单位驻守在建筑内，返回该建筑真实屋顶高程，供高楼侦察获得越顶视野。 */
+  buildingTop?(x: number, y: number, z: number): number | null;
 }
 
 export interface UnitOpticsSpec {
@@ -213,8 +215,13 @@ export function estimateTeamVisibility(
     if (phase !== "alive") continue;
     if (!sampleTrack(u.track, t, p)) continue;
     const ground = terrain.height(p.x, p.z);
-    const inBuilding = u.foot && !!terrain.inBuilding?.(p.x, p.y, p.z);
-    const y = u.air ? Math.max(p.y, ground + 15) : ground + (u.foot ? (inBuilding ? 6 : 1.8) : 2.8);
+    const bTop = u.foot && terrain.buildingTop ? terrain.buildingTop(p.x, p.y, p.z) : null;
+    const inBuilding = bTop !== null || (u.foot && !!terrain.inBuilding?.(p.x, p.y, p.z));
+    const y = u.air
+      ? Math.max(p.y, ground + 15)
+      : bTop !== null
+        ? Math.max(ground + 6, bTop + 1.5)
+        : ground + (u.foot ? (inBuilding ? 8 : 1.8) : 2.8);
     const forest = !u.air && terrain.forestAt ? terrain.forestAt(p.x, p.z) : 0;
     const live: LiveUnit = { unit: u, x: p.x, y, z: p.z, optics: opticsOf(u, catalog), forest, inBuilding };
     if (team === observerTeam) observers.push(live);

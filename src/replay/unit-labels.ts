@@ -349,10 +349,11 @@ export class UnitLabels {
     const { item, x, y, members, extraCount } = cell;
     const { entity, selected, scale, compact, visState, visDistance, spotterName } = item;
     const isHidden = visState === "hidden";
+    const ghosted = isHidden && !selected;
     const baseColor = "player" in entity ? styles.get(entity.player)?.color ?? "#ddd" : selected ? "#fff" : "#bcc6ce";
-    const color = isHidden && !selected ? "#64748b" : baseColor;
+    const color = ghosted ? "#475569" : baseColor;
     ctx.save();
-    if (isHidden && !selected) ctx.globalAlpha *= 0.36;
+    if (ghosted) ctx.globalAlpha *= 0.24;
     ctx.translate(x, y);
     ctx.scale(scale, scale);
     const draw = (name: string, x: number, y: number, w: number, h: number, tint?: string) => {
@@ -381,10 +382,19 @@ export class UnitLabels {
       ctx.restore();
     };
     ctx.save();
-    ctx.globalAlpha = backgroundOpacity / foregroundOpacity;
+    ctx.globalAlpha *= backgroundOpacity / foregroundOpacity;
     draw("Label_BG", -28, -44, 56, 44);
     ctx.restore();
-    draw("Label_Border", -28, -44, 56, 44, color);
+    if (ghosted) {
+      ctx.save();
+      ctx.strokeStyle = "#64748b";
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(-26, -42, 52, 40);
+      ctx.restore();
+    } else {
+      draw("Label_Border", -28, -44, 56, 44, color);
+    }
     const title = (label: string, at: number, tint: string) => {
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
@@ -421,23 +431,26 @@ export class UnitLabels {
         }
       }
     }
-    if (level) {
+    if (level && !ghosted) {
       ctx.save();
       const phase = (animationTime - unit.born) * 2 * Math.PI / pulsePeriod;
-      ctx.globalAlpha = 0.55 + 0.45 * Math.cos(phase);
+      ctx.globalAlpha *= 0.55 + 0.45 * Math.cos(phase);
       draw("Label_StressGlow", -27, -38, 54, 24, stressColors[level]);
       ctx.restore();
     }
     const atlas = this.art.get("units"), index = iconIndex(unit);
     if (atlas && index >= 0) {
+      ctx.save();
+      if (ghosted) ctx.globalAlpha *= 0.58;
       ctx.drawImage(atlas, index % 16 * 104, Math.floor(index / 16) * 54, 104, 54, -23.5, -37.5, 47, 24);
+      ctx.restore();
     }
     const hpRatio = members.length > 1 && totalMaxHp > 0
       ? Math.min(1, Math.max(0, totalHp / totalMaxHp))
       : state.health != null && state.maxHealth
         ? Math.min(1, Math.max(0, state.health / state.maxHealth))
         : null;
-    if (hpRatio !== null) {
+    if (hpRatio !== null && !ghosted) {
       draw("Label_HP_Bg", -25, -43, 50, 4);
       ctx.save();
       ctx.beginPath();
@@ -460,12 +473,18 @@ export class UnitLabels {
       ctx.arc(23, -5, 2.75, 0, 2 * Math.PI);
       ctx.fill();
     }
-    // 单阵营视野模式下，已点亮敌军左下角标亮青/琥珀点，未点亮敌军则整体半透明幽灵化
+    // 单阵营视野模式下，已点亮敌军左下角标高对比亮青/琥珀点（带暗底环），未点亮敌军则灰框虚线幽灵化
     if (visState === "spotted" || visState === "firing_exposed") {
-      ctx.fillStyle = visState === "firing_exposed" ? "#ffb03b" : "#49f2ff";
+      ctx.save();
+      ctx.fillStyle = "rgba(7, 13, 20, 0.92)";
       ctx.beginPath();
-      ctx.arc(-22, -6, 3.1, 0, 2 * Math.PI);
+      ctx.arc(-21, -7, 4.8, 0, 2 * Math.PI);
       ctx.fill();
+      ctx.fillStyle = visState === "firing_exposed" ? "#ffb03b" : "#38f3ff";
+      ctx.beginPath();
+      ctx.arc(-21, -7, 3.2, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.restore();
     }
     if (members.length > 1) {
       drawCornerPill(`×${members.length}`, 22, -8, color, "#ffffff");
