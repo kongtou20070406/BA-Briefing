@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="description" content="在浏览器里播放《Broken Arrow》的对局回放：单位轨迹、开火、击毁与目标区争夺。回放文件只在本机解析。" />
     <title>BA-Briefing · 对局回放</title>
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
@@ -10,75 +10,116 @@
   <body>
     <header class="bar">
       <div class="brand"><span class="mark" aria-hidden="true"></span>BA-Briefing<span class="sep" aria-hidden="true"></span><span>《Broken Arrow》对局回放</span></div>
-      <button class="bar-button" id="models-open" type="button" aria-pressed="false">单位模型</button>
-      <label class="theme">主题 <select id="theme"></select></label>
-      <a class="repo" href="https://github.com/JohnJinHM/BA-Briefing" target="_blank" rel="noreferrer">GitHub</a>
+      <div class="bar-actions">
+        <button class="bar-button panel-toggle" id="panel-toggle" type="button" aria-expanded="false" aria-controls="side-panel">复盘面板</button>
+        <button class="bar-button" id="models-open" type="button" aria-pressed="false">单位模型</button>
+        <label class="theme"><span class="theme-label">主题</span> <select id="theme" aria-label="画面主题"></select></label>
+        <a class="repo" href="https://github.com/kongtou20070406/BA-Briefing" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
     </header>
 
     <main>
       <section id="viewer" aria-label="回放"></section>
+      <div class="panel-backdrop" id="panel-backdrop" hidden></div>
 
-      <aside class="panel">
-        <section id="audio-preview" hidden aria-labelledby="audio-title">
-          <h2 id="audio-title">音效预览</h2>
-          <div class="audio-actions" id="audio-chapters"></div>
-          <label class="audio-distance">单音试听距离
-            <select id="audio-distance"><option value="250">近 · 250 米</option><option value="1500">中 · 1,500 米</option><option value="6000">远 · 6,000 米</option></select>
-          </label>
-          <div class="audio-actions" id="audio-new-clips"></div>
-          <details class="audio-library"><summary>其他音效与片段</summary><div class="audio-actions" id="audio-other-chapters"></div><div class="audio-actions" id="audio-clips"></div></details>
-          <p class="note" id="audio-note" role="status" hidden></p>
-        </section>
-        <section aria-labelledby="showcase-title">
-          <h2 id="showcase-title">展示对局</h2>
-          <a class="showcase" href="?showcase=10007718">
-            <strong>观看 Central Village</strong>
-            <span>5 对 5 · 39:48</span>
-          </a>
-        </section>
+      <aside class="panel" id="side-panel" aria-label="复盘与控制面板">
+        <div class="panel-chrome">
+          <span class="drawer-handle" aria-hidden="true"></span>
+          <nav class="panel-tabs" role="tablist" aria-label="面板分页">
+            <button type="button" role="tab" data-tab="review" aria-selected="true">复盘</button>
+            <button type="button" role="tab" data-tab="import" aria-selected="false">导入</button>
+            <button type="button" role="tab" data-tab="options" aria-selected="false">选项</button>
+            <button type="button" role="tab" data-tab="unit" aria-selected="false">单位</button>
+          </nav>
+          <button class="panel-close" id="panel-close" type="button" aria-label="收起面板">×</button>
+        </div>
 
-        <section aria-labelledby="import-title">
-          <h2 id="import-title">导入战报</h2>
-          <label class="drop" id="drop">
-            <input type="file" id="file" accept=".zip,application/zip" />
-            <strong>选择回放文件</strong>
-            <span>或把文件拖进页面</span>
-          </label>
-          <p class="note">游戏下载的回放在：</p>
-          <code class="path">%USERPROFILE%\AppData\LocalLow\SteelBalalaikaStudio\BrokenArrow\Downloads\Replays</code>
-          <p class="note">文件名形如 <code>ru_fight_&lt;比赛编号&gt;.replay.zip</code>。文件只在浏览器里解析，不会上传。</p>
-          <p class="import-status" id="import-status" role="status"></p>
-        </section>
+        <button class="unit-mini" id="unit-mini" type="button" hidden>
+          <span class="unit-mini-dot" id="unit-mini-dot"></span>
+          <strong id="unit-mini-name"></strong>
+          <span id="unit-mini-sub"></span>
+          <em>详情 ›</em>
+        </button>
 
-        <section id="match-card" hidden aria-labelledby="match-title">
-          <h2 id="match-title">对局</h2>
-          <dl id="match-info"></dl>
-          <button class="trail-button" id="trail-open">预览轨迹图</button>
-        </section>
-
-        <section aria-labelledby="options-title">
-          <h2 id="options-title">选项</h2>
-          <div id="replay-options"></div>
-        </section>
-
-        <section class="unit-card" aria-labelledby="unit-title">
-          <h2 id="unit-title">选中单位</h2>
-          <p class="empty" id="unit-empty">点选单位查看详情，默认同时聚焦并跟随。</p>
-          <strong id="supply-weight" hidden></strong>
-          <div id="unit-body" hidden>
-            <strong id="unit-name"></strong>
-            <span id="unit-owner"></span>
-            <dl><dt>兵种</dt><dd id="unit-kind"></dd><dt>实例编号</dt><dd id="unit-id"></dd><dt>状态</dt><dd id="unit-life"></dd>
-              <dt>血量</dt><dd id="unit-hp"></dd><dt>压制</dt><dd id="unit-stress"></dd><dt>部件</dt><dd id="unit-components"></dd></dl>
+        <div class="panel-body">
+          <div class="tab-pane" data-pane="review">
+            <div id="review-host"></div>
           </div>
-        </section>
 
-        <section aria-labelledby="controls-title" class="controls">
-          <h2 id="controls-title">操作</h2>
-          <p>左键拖动旋转，中键、右键或 Shift 拖动平移。默认点选单位或在单位上向上滚轮即可跟随，向下滚轮或平移可退出。空格播放暂停，← → 前后五秒。F1 隐藏或显示界面。</p>
-        </section>
+          <div class="tab-pane" data-pane="import" hidden>
+            <section id="audio-preview" hidden aria-labelledby="audio-title">
+              <h2 id="audio-title">音效预览</h2>
+              <div class="audio-actions" id="audio-chapters"></div>
+              <label class="audio-distance">单音试听距离
+                <select id="audio-distance"><option value="250">近 · 250 米</option><option value="1500">中 · 1,500 米</option><option value="6000">远 · 6,000 米</option></select>
+              </label>
+              <div class="audio-actions" id="audio-new-clips"></div>
+              <details class="audio-library"><summary>其他音效与片段</summary><div class="audio-actions" id="audio-other-chapters"></div><div class="audio-actions" id="audio-clips"></div></details>
+              <p class="note" id="audio-note" role="status" hidden></p>
+            </section>
+            <section aria-labelledby="showcase-title">
+              <h2 id="showcase-title">展示对局</h2>
+              <a class="showcase" href="?showcase=10007718">
+                <strong>观看 Central Village</strong>
+                <span>5 对 5 · 39:48</span>
+              </a>
+            </section>
 
-        <p class="legal">非官方工具，与 Steel Balalaika 无关。地图与单位数据取自游戏文件，权利归原作者所有。</p>
+            <section aria-labelledby="import-title">
+              <h2 id="import-title">导入战报</h2>
+              <label class="drop" id="drop">
+                <input type="file" id="file" accept=".zip,application/zip" />
+                <strong>选择回放文件</strong>
+                <span>或把文件拖进页面</span>
+              </label>
+              <p class="note">游戏下载的回放在：</p>
+              <code class="path">%USERPROFILE%\AppData\LocalLow\SteelBalalaikaStudio\BrokenArrow\Downloads\Replays</code>
+              <p class="note">文件名形如 <code>ru_fight_&lt;比赛编号&gt;.replay.zip</code>。文件只在浏览器里解析，不会上传。</p>
+              <p class="import-status" id="import-status" role="status"></p>
+            </section>
+
+            <section id="match-card" hidden aria-labelledby="match-title">
+              <h2 id="match-title">对局</h2>
+              <dl id="match-info"></dl>
+              <button class="trail-button" id="trail-open">预览轨迹图</button>
+            </section>
+
+            <p class="legal">非官方工具，与 Steel Balalaika 无关。地图与单位数据取自游戏文件，权利归原作者所有。</p>
+          </div>
+
+          <div class="tab-pane" data-pane="options" hidden>
+            <section aria-labelledby="options-title">
+              <h2 id="options-title">回放选项</h2>
+              <div id="replay-options"></div>
+            </section>
+
+            <section aria-labelledby="controls-title" class="controls">
+              <h2 id="controls-title">操作说明</h2>
+              <p class="controls-desktop">桌面：左键拖动旋转，中键/右键或 Shift 拖动平移，滚轮缩放。空格播放暂停，← → 前后五秒，F1 隐藏界面。</p>
+              <p class="controls-touch">触屏：单指拖动平移（右上角可切换旋转），双指捏合缩放、双指滑动调视角，轻触单位查看详情；点时间轴红柱展开该时段击毁列表。</p>
+            </section>
+          </div>
+
+          <div class="tab-pane" data-pane="unit" hidden>
+            <section class="unit-card" aria-labelledby="unit-title">
+              <h2 id="unit-title">选中单位</h2>
+              <p class="empty" id="unit-empty">点选单位查看详情，默认同时聚焦并跟随。</p>
+              <strong id="supply-weight" hidden></strong>
+              <div id="unit-body" hidden>
+                <div class="unit-hero">
+                  <canvas id="unit-silhouette" width="104" height="54" hidden></canvas>
+                  <div class="unit-hero-text">
+                    <strong id="unit-name"></strong>
+                    <span id="unit-owner"></span>
+                  </div>
+                </div>
+                <dl><dt>兵种</dt><dd id="unit-kind"></dd><dt>造价</dt><dd id="unit-cost"></dd><dt>实例编号</dt><dd id="unit-id"></dd><dt>状态</dt><dd id="unit-life"></dd>
+                  <dt>血量</dt><dd id="unit-hp"></dd><dt>压制</dt><dd id="unit-stress"></dd><dt>部件</dt><dd id="unit-components"></dd>
+                  <dt>战报明细</dt><dd id="unit-extra"></dd></dl>
+              </div>
+            </section>
+          </div>
+        </div>
       </aside>
     </main>
 

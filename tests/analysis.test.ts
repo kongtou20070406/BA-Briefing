@@ -6,6 +6,12 @@ import { strToU8, zipSync } from "fflate";
 import { describe, expect, test } from "vitest";
 
 import { analyzeScene, formatBriefingMarkdown, parseBriefingAnchors } from "../src/analysis/analyzer";
+import {
+  buildPlayerPovFrame,
+  exportPlayerPovEpisode,
+  REPLAY_AGENT_TOOL_SCHEMAS,
+  ReplayAgentToolkit,
+} from "../src/analysis/agent-tools";
 import { estimateTeamVisibility, hasLineOfSight } from "../src/analysis/visibility";
 import { readArchive } from "../src/import/archive";
 import { BatraceClient, BatraceError, extractSpecNameMap, extractUnitStealthMap } from "../src/integrations/batrace";
@@ -114,6 +120,50 @@ describe("visibility estimator", () => {
     const forestTerrain = { height: () => 10, forestAt: () => 0.9 };
     const visSilent = estimateTeamVisibility(flatScene, forestTerrain, "alpha", 42);
     expect(visSilent.get(30)?.state).toBe("hidden");
+  });
+});
+
+describe("agent-loop toolkit & player POV simulation", () => {
+  test("strictly hides unspotted enemies in player POV and exports action deltas", () => {
+    const scene = prepareScene(readArchive(archive()));
+    const forestTerrain = { height: () => 10, forestAt: () => 0.9 };
+    // t=42 时敌方坦克在密林深处且未开火，Alpha 玩家 11 号的 POV 绝不能泄露 30 号敌军
+    const povHidden = buildPlayerPovFrame(scene, forestTerrain, 11, 42);
+    expect(povHidden.ownUnits.length).toBeGreaterThan(0);
+    expect(povHidden.spottedEnemies).toHaveLength(0);
+
+    // 整局 POV 序列导出包含时间步观测与玩家动作增量
+    const flatTerrain = { height: () => 10, forestAt: () => 0 };
+    const episode = exportPlayerPovEpisode(scene, flatTerrain, 11, { stepSec: 20 });
+    expect(episode.schemaVersion).toBe("1.0-pov");
+    expect(episode.frames.length).toBeGreaterThanOrEqual(5);
+    expect(episode.frames.some(f => (f.nextActionDelta?.spawns.length ?? 0) > 0)).toBe(true);
+    expect(episode.frames.some(f => (f.nextActionDelta?.moves.length ?? 0) > 0)).toBe(true);
+  });
+
+  test("ReplayAgentToolkit executes progressive-disclosure tool calls cleanly", () => {
+    const raw = JSON.parse(readFileSync(path.resolve("public/showcase/10007718.json"), "utf8")) as SceneFile;
+    const scene = prepareScene(raw);
+    const flatTerrain = { height: () => 0, forestAt: () => 0 };
+    let jumpedTo: number | null = null;
+    const toolkit = new ReplayAgentToolkit(scene, flatTerrain, {
+      bridge: {
+        jumpTo: target => { jumpedTo = target.t; },
+        getContext: () => ({ matchId: scene.match, time: jumpedTo ?? 0, duration: scene.duration, selectedUnitId: null, focus: [0, 0, 0], span: 1000 }),
+      },
+    });
+    expect(REPLAY_AGENT_TOOL_SCHEMAS.map(s => s.name)).toContain("inspect_time_slice");
+    const overview = toolkit.executeTool("get_match_overview") as { meta: { matchId: number }; eventCount: number };
+    expect(overview.meta.matchId).toBe(10007718);
+    expect(overview.eventCount).toBeGreaterThan(20);
+    const evRes = toolkit.executeTool("query_events", { types: ["engagement_cluster"], limit: 5 }) as { events: { t: number }[] };
+    expect(evRes.events.length).toBeGreaterThan(0);
+    const slice = toolkit.executeTool("inspect_time_slice", { t: evRes.events[0].t, playerId: scene.players[0].id }) as { mode: string };
+    expect(slice.mode).toBe("player_pov_estimated_los");
+    const traced = toolkit.executeTool("trace_unit", { unitId: scene.units[0].id }) as { id: number; waypoints: unknown[] };
+    expect(traced.id).toBe(scene.units[0].id);
+    toolkit.executeTool("focus_camera", { t: 600, x: 2000, z: -2000 });
+    expect(jumpedTo).toBe(600);
   });
 });
 

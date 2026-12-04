@@ -2,6 +2,7 @@
 // 现阶段只定义数据契约、提示词装配和占位实现，不引入任何重量级 SDK，也不写死后端地址。
 
 import type { BriefingBundle, ReplayControlBridge, ReplayJumpTarget } from "../analysis/schema";
+import type { AgentToolSchema, ReplayAgentToolkit } from "../analysis/agent-tools";
 import { formatBriefingMarkdown } from "../analysis/analyzer";
 
 export interface AssistantFocusWindow {
@@ -11,15 +12,42 @@ export interface AssistantFocusWindow {
   playerId?: number | null;
 }
 
+export interface AgentToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface AgentToolResult {
+  callId: string;
+  name: string;
+  output: unknown;
+}
+
+export interface AgentLoopConfig {
+  /** 单次提问最多允许的多步工具调用轮数，避免死循环。 */
+  maxSteps: number;
+  /** 限制视角：omniscient 上帝复盘视角，或绑定某位玩家进行无透视推演/教学。 */
+  perspective: "omniscient" | { playerId: number };
+  /** 是否允许代理通过 focus_camera 主动联动回放镜头。 */
+  allowCameraControl: boolean;
+}
+
 export interface AssistantRequest {
   bundle: BriefingBundle;
   question: string;
   focus?: AssistantFocusWindow;
+  /** 可选多步 Agent Loop 工具箱与预算；传入后代理可按需下钻查时刻/单位/视野。 */
+  toolkit?: ReplayAgentToolkit;
+  tools?: readonly AgentToolSchema[];
+  loop?: Partial<AgentLoopConfig>;
   signal?: AbortSignal;
 }
 
 export interface AssistantChunk {
   text?: string;
+  toolCall?: AgentToolCall;
+  toolResult?: AgentToolResult;
   anchors?: ReplayJumpTarget[];
   done?: boolean;
 }

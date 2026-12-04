@@ -3,11 +3,14 @@
 import "./style.css";
 
 import { importReplay } from "./import";
+import { mountReviewPanel } from "./review-panel";
 import { componentNames, damageNames, stressNames } from "./replay/unit-status";
 import { sampleTrack } from "./replay/scene";
 import { teamPalette } from "./replay/player-palette";
 import { mountLegendEditor } from "./legend-editor";
 import { clock, replayThemes, ReplayViewer, type SceneFile } from "./replay";
+import unitAtlasUrl from "./replay/unit-label-assets/units.webp";
+import unitAtlasIndex from "./replay/unit-label-assets/units.json";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -31,6 +34,56 @@ const soundPreview = previewParams.has("audio-preview")
   ? import("./audio-preview").then(module => module.mountAudioPreview(viewer))
   : null;
 if (soundPreview) document.querySelector<HTMLAnchorElement>(".showcase")!.search = "?showcase=10007718&audio-preview";
+
+// ---------------------------------------------------------------- 自适应抽屉与面板分页
+
+const panelToggle = $<HTMLButtonElement>("panel-toggle");
+const panelClose = $<HTMLButtonElement>("panel-close");
+const panelBackdrop = $("panel-backdrop");
+const tabButtons = [...document.querySelectorAll<HTMLButtonElement>(".panel-tabs [data-tab]")];
+const tabPanes = [...document.querySelectorAll<HTMLElement>(".tab-pane[data-pane]")];
+const isDrawerLayout = () => window.matchMedia("(max-width: 900px), (max-height: 500px) and (max-width: 960px)").matches;
+let activeTab = soundPreview ? "import" : labelPreview ? "unit" : "review";
+
+function setTab(tab: string) {
+  activeTab = tab;
+  for (const btn of tabButtons) btn.setAttribute("aria-selected", String(btn.dataset.tab === tab));
+  for (const pane of tabPanes) pane.hidden = pane.dataset.pane !== tab;
+  syncUnitMini();
+}
+for (const btn of tabButtons) btn.onclick = () => setTab(btn.dataset.tab!);
+
+function setDrawer(open: boolean) {
+  const show = open && isDrawerLayout();
+  document.body.classList.toggle("panel-open", show);
+  panelBackdrop.hidden = !show;
+  panelToggle.setAttribute("aria-expanded", String(show));
+  panelToggle.textContent = show ? "收起面板" : "复盘面板";
+}
+panelToggle.onclick = () => setDrawer(!document.body.classList.contains("panel-open"));
+panelClose.onclick = () => setDrawer(false);
+panelBackdrop.onclick = () => setDrawer(false);
+window.addEventListener("resize", () => { if (!isDrawerLayout()) setDrawer(false); });
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape" && document.body.classList.contains("panel-open")) {
+    e.preventDefault();
+    setDrawer(false);
+  }
+});
+
+const reviewPanel = mountReviewPanel($("review-host"), viewer, {
+  onJump: () => { if (isDrawerLayout()) setDrawer(false); },
+});
+
+// 暴露给未来浏览器插件 / 外部 Agent Loop 的只读调试与控制桥接
+(window as unknown as Record<string, unknown>).__BA_BRIEFING__ = {
+  viewer,
+  bridge: viewer.bridge(),
+  getBundle: () => reviewPanel.getBundle(),
+  createToolkit: () => reviewPanel.createToolkit(),
+};
+
+setTab(activeTab);
 
 // ---------------------------------------------------------------- 主题
 
@@ -183,10 +236,8 @@ async function open(source: File | SceneFile) {
       }
     }
     showMatch(scene, label, ms);
-    if (!importing && labelPreview && !soundPreview) {
-      const panel = document.querySelector<HTMLElement>(".panel")!;
-      if (panel.scrollHeight > panel.clientHeight) panel.scrollTop = panel.scrollHeight;
-    }
+    reviewPanel.update(viewer.scene);
+    if (!importing && labelPreview && !soundPreview) setTab("unit");
     showStatus(`已载入 ${label}`);
   } catch (error) {
     if (importing || !showcaseDownload.signal.aborted) showStatus(`${label}：${(error as Error).message}`, true);
@@ -250,9 +301,50 @@ function showMatch(scene: SceneFile, fileName: string, ms?: number) {
   sync();
 }
 
-// ---------------------------------------------------------------- 选中单位
+// ---------------------------------------------------------------- 选中单位与真实兵牌剪影
+
+const unitIcons: Record<number, number[]> = unitAtlasIndex;
+let unitAtlasImage: HTMLImageElement | null = null;
+const unitSilhouette = $<HTMLCanvasElement>("unit-silhouette");
+const unitMini = $<HTMLButtonElement>("unit-mini");
+unitMini.onclick = () => {
+  setTab("unit");
+  if (isDrawerLayout()) setDrawer(true);
+};
+
+function drawUnitSilhouette(unitId: number, options?: number[]) {
+  const row = unitIcons[unitId];
+  let idx = row ? row[0] : -1;
+  if (row && options?.length) {
+    for (let i = row.length - 2; i >= 1; i -= 2) {
+      if (options.includes(row[i])) { idx = row[i + 1]; break; }
+    }
+  }
+  if (idx < 0) { unitSilhouette.hidden = true; return; }
+  if (!unitAtlasImage) {
+    unitAtlasImage = new Image();
+    unitAtlasImage.onload = () => sync();
+    unitAtlasImage.src = unitAtlasUrl;
+  }
+  if (!unitAtlasImage.complete || !unitAtlasImage.naturalWidth) { unitSilhouette.hidden = true; return; }
+  const ctx = unitSilhouette.getContext("2d")!;
+  ctx.clearRect(0, 0, unitSilhouette.width, unitSilhouette.height);
+  ctx.drawImage(unitAtlasImage, (idx % 16) * 104, Math.floor(idx / 16) * 54, 104, 54, 0, 0, 104, 54);
+  unitSilhouette.hidden = false;
+}
+
+function syncUnitMini() {
+  const card = viewer.unitCard(viewer.selected);
+  unitMini.hidden = !card || activeTab === "unit";
+  if (!card) return;
+  $("unit-mini-dot").style.background = card.owner?.color ?? "";
+  $("unit-mini-name").textContent = card.name;
+  const hp = card.readings?.health == null ? card.status : `${Math.round(card.readings.health * 10) / 10}/${card.readings.maxHealth ?? "?"} HP`;
+  $("unit-mini-sub").textContent = hp;
+}
 
 function sync() {
+  syncUnitMini();
   const card = viewer.unitCard(viewer.selected);
   const supply = card ? null : viewer.selectedSupplyText;
   const weight = $("supply-weight");
@@ -260,12 +352,16 @@ function sync() {
   weight.textContent = supply;
   $("unit-empty").hidden = !!card || supply !== null;
   $("unit-body").hidden = !card;
-  if (!card) return;
+  if (!card) { unitSilhouette.hidden = true; return; }
+  const unitObj = viewer.scene?.byId.get(card.id);
+  if (unitObj) drawUnitSilhouette(unitObj.unit, unitObj.options);
+  else unitSilhouette.hidden = true;
   $("unit-name").textContent = card.name;
   const owner = $("unit-owner");
   owner.textContent = `${card.playerName} · ${card.owner?.label ?? ""}`;
   owner.style.color = card.owner?.color ?? "";
   $("unit-kind").textContent = card.kind;
+  $("unit-cost").textContent = unitObj?.cost == null ? "—" : `${unitObj.cost} Pts`;
   $("unit-id").textContent = `#${card.id}`;
   $("unit-life").textContent = card.status;
   const state = card.readings;
@@ -286,6 +382,14 @@ function sync() {
     });
     if (!parts.childElementCount) parts.textContent = "全部正常";
   }
+  const metric = viewer.scene?.report?.unitMetrics[String(card.id)];
+  const notes: string[] = [];
+  if (metric?.killedCount) notes.push(`击毁 ${metric.killedCount}`);
+  if (metric?.damageDealt) notes.push(`伤害 ${Math.round(metric.damageDealt)}`);
+  if (metric?.supplyConsumed) notes.push(`补给 ${Math.round(metric.supplyConsumed)}kg`);
+  if (metric?.wasRefunded) notes.push("已回收");
+  if (metric?.wasAirdropped) notes.push("空投");
+  $("unit-extra").textContent = notes.length ? notes.join(" · ") : "—";
 }
 
 viewer.onChange = sync;
