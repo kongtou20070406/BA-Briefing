@@ -4,24 +4,22 @@
 
 import type { UnitClass } from "./unit-class";
 
-/**
- * 兵种之外的形态变体：侦察类里的徒步小队、侦察坦克、侦察步战，固定翼与旋翼无人机；
- * 步战类里的反坦克车，火炮类里的火箭炮与迫击炮，防空类里的近程防空，武装直升机，轰炸机。
- */
+/** 同一兵种下按单位表区分的模型变体。 */
 export type UnitVariant =
-  | "reconFoot" | "reconTank" | "reconIfv" | "drone" | "rotorDrone"
-  | "atgmCarrier" | "mlrs" | "mortar" | "shorad" | "attackHeli" | "bomber";
+  | "reconFoot" | "assaultInfantry" | "sniperTeam" | "manpadsTeam" | "atgmTeam" | "specOps"
+  | "reconTank" | "reconIfv" | "atgmCarrier" | "mlrs" | "mortar" | "tacticalMissile" | "shorad"
+  | "rotorDrone" | "attackHeli" | "heavyTransportHeli"
+  | "drone" | "attackJet" | "bomber" | "transportPlane";
 
 /** 单位表的 Type 字段。 */
 export const UnitType = { Foot: 2, Vehicle: 4, Rotary: 8, FixedWing: 16, Ship: 32 } as const;
-/**
- * 单位表 Role 里用到的几个值。单位表没有写 Role 的含义，名称按同一 Role 下的单位推断：
- * 13 在步战类里是反坦克车（在侦察类里是轻型侦察车）；16 是近程防空（15 是远程防空）；
- * 70、73 是侦察直升机与武装直升机；130、131 是火箭炮与迫击炮；162 是轰炸机。
- */
+/** 单位表 Role 字段的值，名称按同一 Type、Role 下的单位归纳。 */
 const Role = {
   Ifv: 10, Tank: 11, AntiTank: 13, Supply: 14, ShortRangeAir: 16,
-  ScoutHeli: 70, AttackHeli: 73, Uav: 100, Mlrs: 130, Mortar: 131, Bomber: 162,
+  Infantry: 30, Assault: 31, ReconFoot: 32, Sniper: 33, Manpads: 34, AtgmFoot: 35, SpecOps: 36,
+  ScoutHeli: 70, HeavyHeli: 72, AttackHeli: 73, Uav: 100,
+  Mlrs: 130, Mortar: 131, TacticalMissile: 132,
+  AttackJet: 160, StrikeJet: 161, Bomber: 162, TransportPlane: 163,
 } as const;
 
 /**
@@ -47,16 +45,25 @@ export const isAirborneType = (type: number) => type === UnitType.Rotary || type
 export function modelKindOf(kind: UnitClass, type: number, role: number): UnitClass | UnitVariant {
   switch (type) {
     case UnitType.Foot:
-      return kind === "recon" ? "reconFoot" : "infantry";
+      if (role === Role.Sniper) return "sniperTeam";
+      if (role === Role.SpecOps) return "specOps";
+      if (role === Role.Manpads) return "manpadsTeam";
+      if (role === Role.AtgmFoot) return "atgmTeam";
+      if (role === Role.Assault) return "assaultInfantry";
+      return kind === "recon" || role === Role.ReconFoot ? "reconFoot" : "infantry";
     case UnitType.Rotary:
       if (kind !== "helicopter" || role === Role.Uav) return "rotorDrone";
-      // 武装直升机与带武器的侦察直升机共用一个模型；通用与运输直升机仍是“直升机”
-      return role === Role.AttackHeli || role === Role.ScoutHeli ? "attackHeli" : "helicopter";
+      if (role === Role.AttackHeli || role === Role.ScoutHeli) return "attackHeli";
+      if (role === Role.HeavyHeli) return "heavyTransportHeli";
+      return "helicopter";
     case UnitType.FixedWing:
       // 气象气球也是“其他”类的无人机角色，画成悬空的标记
       if (kind === "other") return "other";
       if (kind === "recon" || role === Role.Uav) return "drone";
-      return role === Role.Bomber ? "bomber" : "jet";
+      if (role === Role.Bomber) return "bomber";
+      if (role === Role.TransportPlane) return "transportPlane";
+      if (role === Role.AttackJet || role === Role.StrikeJet) return "attackJet";
+      return "jet";
   }
   switch (kind) {
     case "recon":
@@ -64,8 +71,10 @@ export function modelKindOf(kind: UnitClass, type: number, role: number): UnitCl
     case "ifv":
       return role === Role.AntiTank ? "atgmCarrier" : "ifv";
     case "artillery":
-      // 战术导弹车（Role 132）仍画成自行火炮
-      return role === Role.Mlrs ? "mlrs" : role === Role.Mortar ? "mortar" : "artillery";
+      if (role === Role.Mlrs) return "mlrs";
+      if (role === Role.Mortar) return "mortar";
+      if (role === Role.TacticalMissile) return "tacticalMissile";
+      return "artillery";
     case "airDefense":
       // 远程防空（Role 15）用原来的防空模型
       return role === Role.ShortRangeAir ? "shorad" : "airDefense";
