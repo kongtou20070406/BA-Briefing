@@ -347,6 +347,7 @@ function syncUnitMini() {
 
 function sync() {
   syncUnitMini();
+  reviewPanel.syncState();
   const card = viewer.unitCard(viewer.selected);
   const supply = card ? null : viewer.selectedSupplyText;
   const weight = $("supply-weight");

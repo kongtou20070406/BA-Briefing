@@ -4,7 +4,7 @@ import type { Cue } from "./sound-events";
 import type { ReplayStage } from "./stage";
 
 export type MovementCue = "tracks" | "rotor";
-export interface SpatialMix { gain: number; cutoff: number; pan: number }
+export interface SpatialMix { gain: number; cutoff: number; pan: number; distance: number }
 const reach: Record<Cue, number> = {
   select: 0, capture: 0, rifle: 770, machineGun: 870, autocannon: 1150, mortar: 1300,
   mainGun: 1500, artillery: 1850, ground: 1500, hit: 980, airburst: 1750,
@@ -13,12 +13,12 @@ const reach: Record<Cue, number> = {
 
 /** Artistic mix in replay map units. Keep close transients, then roll off level and high end together. */
 export function distanceMix(cue: Cue, distance: number, pan = 0): SpatialMix {
-  if (!reach[cue]) return { gain: 1, cutoff: 20000, pan: 0 };
+  if (!reach[cue]) return { gain: 1, cutoff: 20000, pan: 0, distance: 0 };
   const travel = Math.max(0, distance - 180);
   const gain = 1 / (1 + (travel / reach[cue]) ** 1.45);
   // A loud blast carries farther, but its sharp attack still softens across the map.
   const air = 1 / (1 + (travel / 800) ** 2);
-  return { gain, cutoff: 360 + 15000 * Math.min(air, gain ** 1.4), pan };
+  return { gain, cutoff: 360 + 15000 * Math.min(air, gain ** 1.4), pan, distance };
 }
 
 export class ReplayListener {
@@ -44,7 +44,9 @@ export class ReplayListener {
 
 const tracked = new Set(bank.tracked);
 export function movementCue(unit: SceneUnit): MovementCue | null {
-  if (unit.model === "helicopter") return "rotor";
+  if (unit.model === "helicopter" || unit.model === "attackHeli" || unit.model === "heavyTransportHeli" || unit.model === "rotorDrone") {
+    return "rotor";
+  }
   return tracked.has(unit.unit) ? "tracks" : null;
 }
 

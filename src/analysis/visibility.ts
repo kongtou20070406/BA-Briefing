@@ -51,6 +51,8 @@ export const DEFAULT_VISIBILITY_RULES: VisibilityRules = {
 /** 按模型类别给出的默认光学与隐蔽先验（无精确单位表时兜底，后续可逐型号校准）。 */
 const DEFAULT_OPTICS: Record<string, UnitOpticsSpec> = {
   reconFoot: { ground: 2400, air: 3200 },
+  sniperTeam: { ground: 2600, air: 3000 },
+  specOps: { ground: 2100, air: 2800 },
   recon: { ground: 2400, air: 3200 },
   reconIfv: { ground: 2300, air: 3000 },
   reconTank: { ground: 2200, air: 2800 },
@@ -59,24 +61,36 @@ const DEFAULT_OPTICS: Record<string, UnitOpticsSpec> = {
   airDefense: { ground: 1400, air: 5500 },
   shorad: { ground: 1500, air: 4200 },
   jet: { ground: 2200, air: 6500 },
+  attackJet: { ground: 2300, air: 4600 },
   bomber: { ground: 2000, air: 4500 },
+  transportPlane: { ground: 1800, air: 3200 },
   helicopter: { ground: 1800, air: 3200 },
-  attackHeli: { ground: 2000, air: 3400 },
+  attackHeli: { ground: 2100, air: 3400 },
+  heavyTransportHeli: { ground: 1700, air: 3000 },
   infantry: { ground: 1400, air: 2400 },
+  assaultInfantry: { ground: 1450, air: 2400 },
+  manpadsTeam: { ground: 1550, air: 4000 },
+  atgmTeam: { ground: 1650, air: 2400 },
   tank: { ground: 1600, air: 2400 },
   ifv: { ground: 1700, air: 2600 },
   atgmCarrier: { ground: 1750, air: 2400 },
   artillery: { ground: 1200, air: 2000 },
   mlrs: { ground: 1200, air: 2000 },
   mortar: { ground: 1200, air: 2000 },
+  tacticalMissile: { ground: 1150, air: 2000 },
   transport: { ground: 1300, air: 2000 },
   supply: { ground: 1100, air: 1800 },
   other: { ground: 1200, air: 2000 },
 };
 
 const DEFAULT_STEALTH: Record<string, number> = {
+  sniperTeam: 3.4,
   reconFoot: 3.0,
+  specOps: 2.7,
   infantry: 2.2,
+  assaultInfantry: 2.1,
+  manpadsTeam: 2.4,
+  atgmTeam: 2.4,
   recon: 1.75,
   reconIfv: 1.4,
   reconTank: 1.25,
@@ -90,12 +104,16 @@ const DEFAULT_STEALTH: Record<string, number> = {
   artillery: 1.0,
   mlrs: 0.95,
   mortar: 1.15,
+  tacticalMissile: 0.9,
   transport: 1.05,
   supply: 1.0,
   helicopter: 0.95,
   attackHeli: 0.95,
+  heavyTransportHeli: 0.85,
   jet: 0.85,
+  attackJet: 0.85,
   bomber: 0.7,
+  transportPlane: 0.65,
   other: 1.0,
 };
 
@@ -240,4 +258,202 @@ export function estimateTeamVisibility(
     });
   }
   return result;
+}
+
+export interface VisionAnomaly {
+  id: string;
+  t: number;
+  shooterId: number;
+  shooterName: string;
+  shooterPlayerId: number;
+  shooterPlayerName: string;
+  shooterTeam: TeamSide;
+  targetId: number;
+  targetName: string;
+  targetPos: [number, number];
+  shooterPos: [number, number];
+  ammoKind: "direct" | "missile" | "indirect" | "bomb";
+  distanceM: number;
+  nearestFriendlyDistM: number;
+  cameraNearTarget: boolean | null;
+  confidence: "high" | "medium";
+  summary: string;
+}
+
+export interface VisionAuditReport {
+  scannedEvents: number;
+  anomalies: VisionAnomaly[];
+  byPlayer: { playerId: number; playerName: string; team: TeamSide; highCount: number; totalCount: number }[];
+  disclaimer: string;
+}
+
+/**
+ * 反外挂 / 视野外开火异常扫描器：
+ * 检出针对估算战争迷雾中未点亮目标的远程锁定、导弹发射或高精度盲炮打击，供结合 3D 阵营视野叠加层人工复核。
+ */
+export function detectVisionAnomalies(
+  scene: ReplayScene,
+  terrain: VisibilityTerrain,
+  options: { catalog?: VisibilityCatalog; rules?: VisibilityRules; maxAnomalies?: number } = {},
+): VisionAuditReport {
+  const teamOfPlayer = new Map<number, TeamSide>(scene.players.map(p => [p.id, p.team]));
+  const playerName = new Map<number, string>(scene.players.map(p => [p.id, p.name || `玩家 #${p.id}`]));
+  const camByPlayer = new Map(scene.cameras.map(c => [c.player, c.track]));
+  const rules = options.rules ?? DEFAULT_VISIBILITY_RULES;
+  const maxAnomalies = options.maxAnomalies ?? 45;
+
+  const visCache = new Map<string, Map<number, UnitVisibility>>();
+  const getVis = (team: TeamSide, t: number) => {
+    const bucket = Math.round(t / 2) * 2;
+    const key = `${team}:${bucket}`;
+    let map = visCache.get(key);
+    if (!map) {
+      map = estimateTeamVisibility(scene, terrain, team, t, options.catalog, rules);
+      visCache.set(key, map);
+    }
+    return map;
+  };
+
+  const pShooter = { x: 0, y: 0, z: 0 };
+  const pTarget = { x: 0, y: 0, z: 0 };
+  const pCam = { x: 0, y: 0, z: 0 };
+  const pUnit = { x: 0, y: 0, z: 0 };
+  const dedupe = new Set<string>();
+  const anomalies: VisionAnomaly[] = [];
+  let scannedEvents = 0;
+
+  const nearestFriendlyDist = (team: TeamSide, tx: number, tz: number, t: number) => {
+    let best = Infinity;
+    for (const u of scene.units) {
+      if (teamOfPlayer.get(u.player) !== team) continue;
+      if (unitPhase(u, t).phase !== "alive" || !sampleTrack(u.track, t, pUnit)) continue;
+      const d = Math.hypot(pUnit.x - tx, pUnit.z - tz);
+      if (d < best) best = d;
+    }
+    return Number.isFinite(best) ? Math.round(best) : 9999;
+  };
+
+  const checkCameraNear = (playerId: number, tx: number, tz: number, t: number): boolean | null => {
+    const track = camByPlayer.get(playerId);
+    if (!track || track.length < 4) return null;
+    for (const dt of [-2, 0, 2]) {
+      if (sampleTrack(track, t + dt, pCam) && Math.hypot(pCam.x - tx, pCam.z - tz) <= 1300) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const inspectEngagement = (
+    t: number,
+    shooterId: number,
+    targetId: number,
+    ammoKind: VisionAnomaly["ammoKind"],
+    explicitPoint: { x: number; z: number } | null,
+  ) => {
+    scannedEvents++;
+    const shooter = scene.byId.get(shooterId);
+    const target = scene.byId.get(targetId);
+    if (!shooter || !target) return;
+    const sTeam = teamOfPlayer.get(shooter.player);
+    const tTeam = teamOfPlayer.get(target.player);
+    if (!sTeam || !tTeam || sTeam === tTeam) return;
+    if (unitPhase(target, t).phase !== "alive") return;
+    if (!sampleTrack(shooter.track, t, pShooter) || !sampleTrack(target.track, t, pTarget)) return;
+
+    const dKey = `${shooterId}:${targetId}:${Math.floor(t / 12)}`;
+    if (dedupe.has(dKey)) return;
+
+    const vis = getVis(sTeam, t).get(targetId);
+    if (!vis || vis.state !== "hidden") return;
+    const recentShotIdx = lowerBound(scene.shots, t - 10, s => s.t);
+    for (let i = recentShotIdx; i < scene.shots.length && scene.shots[i].t <= t; i++) {
+      if (scene.shots[i].shooter === targetId) return;
+    }
+
+    const tx = explicitPoint?.x ?? pTarget.x;
+    const tz = explicitPoint?.z ?? pTarget.z;
+    const distM = Math.round(Math.hypot(tx - pShooter.x, tz - pShooter.z));
+    if (distM < 900) return;
+
+    const nearestFriend = nearestFriendlyDist(sTeam, pTarget.x, pTarget.z, t);
+    if (nearestFriend < 850) return;
+
+    dedupe.add(dKey);
+    const camNear = checkCameraNear(shooter.player, pTarget.x, pTarget.z, t);
+    const confidence: "high" | "medium" =
+      ((ammoKind === "direct" || ammoKind === "missile") && nearestFriend >= 1450)
+      || (camNear === true && nearestFriend >= 1600)
+        ? "high"
+        : "medium";
+
+    const kindText = ammoKind === "missile" ? "导弹锁定" : ammoKind === "bomb" ? "航弹打击" : ammoKind === "indirect" ? "间瞄落点" : "直瞄开火";
+    anomalies.push({
+      id: `va_${Math.round(t)}_${shooterId}_${targetId}`,
+      t,
+      shooterId,
+      shooterName: shooter.name,
+      shooterPlayerId: shooter.player,
+      shooterPlayerName: playerName.get(shooter.player) ?? `#${shooter.player}`,
+      shooterTeam: sTeam,
+      targetId,
+      targetName: target.name,
+      targetPos: [Math.round(pTarget.x), Math.round(pTarget.z)],
+      shooterPos: [Math.round(pShooter.x), Math.round(pShooter.z)],
+      ammoKind,
+      distanceM: distM,
+      nearestFriendlyDistM: nearestFriend,
+      cameraNearTarget: camNear,
+      confidence,
+      summary: `${shooter.name} ${kindText}未点亮目标 ${target.name}（射距 ${distM}m，最近友军 ${nearestFriend}m${camNear ? "，镜头正盯目标区" : ""}）`,
+    });
+  };
+
+  for (const m of scene.missiles) {
+    if (!m.source || !m.target) continue;
+    const ammo = scene.ammo.get(m.ammo);
+    const kind: VisionAnomaly["ammoKind"] = ammo?.kind === "bomb" ? "bomb" : "missile";
+    inspectEngagement(m.born, m.source, m.target, kind, null);
+  }
+  for (const s of scene.shots) {
+    const ammo = scene.ammo.get(s.ammo);
+    if (!ammo || ammo.kind === "bullet") continue;
+    if (s.target) {
+      const kind: VisionAnomaly["ammoKind"] = ammo.kind === "indirect" ? "indirect" : ammo.kind === "bomb" ? "bomb" : "direct";
+      inspectEngagement(s.t, s.shooter, s.target, kind, s.point);
+    } else if (s.point && (ammo.kind === "indirect" || ammo.kind === "bomb")) {
+      const shooter = scene.byId.get(s.shooter);
+      const sTeam = shooter ? teamOfPlayer.get(shooter.player) : undefined;
+      if (!shooter || !sTeam) continue;
+      for (const u of scene.units) {
+        if (teamOfPlayer.get(u.player) === sTeam || (u.cost ?? 0) < 120) continue;
+        if (unitPhase(u, s.t).phase !== "alive" || !sampleTrack(u.track, s.t, pTarget)) continue;
+        if (Math.hypot(pTarget.x - s.point.x, pTarget.z - s.point.z) <= 65) {
+          inspectEngagement(s.t, s.shooter, u.id, ammo.kind === "bomb" ? "bomb" : "indirect", s.point);
+          break;
+        }
+      }
+    }
+  }
+
+  anomalies.sort((a, b) => (a.confidence === b.confidence ? b.nearestFriendlyDistM - a.nearestFriendlyDistM : a.confidence === "high" ? -1 : 1) || a.t - b.t);
+
+  const playerAgg = new Map<number, { playerId: number; playerName: string; team: TeamSide; highCount: number; totalCount: number }>();
+  for (const a of anomalies) {
+    let row = playerAgg.get(a.shooterPlayerId);
+    if (!row) {
+      row = { playerId: a.shooterPlayerId, playerName: a.shooterPlayerName, team: a.shooterTeam, highCount: 0, totalCount: 0 };
+      playerAgg.set(a.shooterPlayerId, row);
+    }
+    row.totalCount++;
+    if (a.confidence === "high") row.highCount++;
+  }
+  const byPlayer = [...playerAgg.values()].sort((a, b) => b.highCount - a.highCount || b.totalCount - a.totalCount);
+
+  return {
+    scannedEvents,
+    anomalies: anomalies.slice(0, maxAnomalies),
+    byPlayer,
+    disclaimer: "基于 30m 地形高程、3m 林地与默认光学参数估测，可能包含经验盲炮预判、反炮兵推算或边界视野误差；请开启 3D 阵营视野叠加层并结合镜头轨迹人工复核，勿单凭自动标记定性外挂。",
+  };
 }

@@ -1,28 +1,50 @@
 import bank from "../replay-soundbank/bank.json";
 import bankUrl from "../replay-soundbank/combat.ogg?url";
 import { lowerBound, type Point3, type SceneUnit } from "./scene";
+import {
+  buildBattlefieldImpulse,
+  buildNoiseSamples,
+  buildWarmCurve,
+  computeAcousticSend,
+  CUE_PROFILES,
+  triggerPhysicalLayer,
+} from "./sound-dsp";
 import { distanceMix, movementCue, movementSpeed, ReplayListener, type MovementCue, type SpatialMix } from "./sound-space";
 import type { Cue, SoundEvent } from "./sound-events";
 import type { ReplayStage } from "./stage";
 
-// 同组共用真实时间冷却。留出击毁与占领声部，快进时仍能听清单个事件。
+// 同组共用真实时间冷却；放宽复音数并缩短轻武器冷却，让交火连贯饱满而非干瘪断音。
 const mix: Record<Cue, [group: string, gap: number, priority: number]> = {
-  select: ["ui", 0, 6], capture: ["capture", .48, 6], destroy: ["destroy", .31, 5],
-  rifle: ["small", .18, 1], machineGun: ["small", .18, 2], autocannon: ["gun", .17, 2],
-  mainGun: ["gun", .17, 4], artillery: ["gun", .18, 4], mortar: ["gun", .17, 3],
-  launch: ["launch", .22, 4], hit: ["hit", .17, 2], ground: ["blast", .22, 3], airburst: ["blast", .22, 3],
-  bomb: ["bomb", .22, 5], nuclear: ["nuclear", 1.2, 8], tracks: ["tracks", 0, 0], rotor: ["rotor", 0, 0],
+  select: ["ui", 0, 6], capture: ["capture", .48, 6], destroy: ["destroy", .24, 6],
+  rifle: ["small", .11, 1], machineGun: ["small", .11, 2], autocannon: ["gun", .12, 3],
+  mainGun: ["gun", .14, 4], artillery: ["gun", .15, 5], mortar: ["gun", .14, 3],
+  launch: ["launch", .18, 4], hit: ["hit", .13, 2], ground: ["blast", .18, 4], airburst: ["blast", .18, 4],
+  bomb: ["bomb", .20, 6], nuclear: ["nuclear", 1.2, 9], tracks: ["tracks", 0, 0], rotor: ["rotor", 0, 0],
 };
 
+const MAX_VOICES = 18;
+
 interface Voice {
-  cue: Cue; source: AudioBufferSourceNode; gain: GainNode; filter: BiquadFilterNode; stereo: StereoPannerNode;
-  level: number; position: Point3 | null;
+  cue: Cue;
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+  filter: BiquadFilterNode;
+  stereo: StereoPannerNode;
+  wetGain: GainNode | null;
+  level: number;
+  position: Point3 | null;
 }
 
 export class ReplayAudio {
   private ctx: AudioContext | null = null;
-  private output: DynamicsCompressorNode | null = null;
+  private dryBus: GainNode | null = null;
+  private reverbBus: ConvolverNode | null = null;
+  private masterNodes: AudioNode[] = [];
   private master: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private ambientSource: AudioBufferSourceNode | null = null;
+  private ambientGain: GainNode | null = null;
+  private ambientFilter: BiquadFilterNode | null = null;
   private volume = 1;
   private buffer: AudioBuffer | null = null;
   private loading: Promise<void> | null = null;
@@ -58,17 +80,110 @@ export class ReplayAudio {
     gain.linearRampToValueAtTime(value, now + .015);
   }
 
+  private buildAudioGraph(ctx: AudioContext) {
+    // 主干总线：3 段影院战术均衡 -> 温和软饱和 -> 透明压缩限幅 -> 主音量
+    const dryBus = ctx.createGain();
+    dryBus.gain.value = 1;
+
+    const subShelf = ctx.createBiquadFilter();
+    subShelf.type = "lowshelf";
+    subShelf.frequency.value = 85;
+    subShelf.gain.value = 3.2;
+
+    // 轻微削减高压缩样本在 2.6kHz 附近的廉价塑料鼻音
+    const nasalDip = ctx.createBiquadFilter();
+    nasalDip.type = "peaking";
+    nasalDip.frequency.value = 2650;
+    nasalDip.Q.value = 1.25;
+    nasalDip.gain.value = -2.8;
+
+    const airSmooth = ctx.createBiquadFilter();
+    airSmooth.type = "highshelf";
+    airSmooth.frequency.value = 7200;
+    airSmooth.gain.value = -1.2;
+
+    const saturator = ctx.createWaveShaper();
+    saturator.curve = buildWarmCurve(1.45) as Float32Array<ArrayBuffer>;
+    saturator.oversample = "2x";
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -12;
+    comp.knee.value = 12;
+    comp.ratio.value = 4.5;
+    comp.attack.value = 0.004;
+    comp.release.value = 0.14;
+
+    const master = ctx.createGain();
+    master.gain.value = this.volume;
+
+    // 立体声室外战场山谷卷积混响
+    const ir = buildBattlefieldImpulse(ctx.sampleRate, 2.1);
+    const irBuf = ctx.createBuffer(2, ir.left.length, ctx.sampleRate);
+    irBuf.getChannelData(0).set(ir.left);
+    irBuf.getChannelData(1).set(ir.right);
+    const reverb = ctx.createConvolver();
+    reverb.buffer = irBuf;
+
+    const reverbPre = ctx.createBiquadFilter();
+    reverbPre.type = "bandpass";
+    reverbPre.frequency.value = 980;
+    reverbPre.Q.value = 0.45;
+
+    const reverbReturn = ctx.createGain();
+    reverbReturn.gain.value = 0.62;
+
+    // 共享 3 秒粉/褐混合噪声缓冲（供物理合成气浪/尾焰与开阔微风底噪共用）
+    const noiseSamples = buildNoiseSamples(ctx.sampleRate, 3.0);
+    const noiseBuf = ctx.createBuffer(1, noiseSamples.length, ctx.sampleRate);
+    noiseBuf.getChannelData(0).set(noiseSamples);
+
+    dryBus.connect(subShelf).connect(nasalDip).connect(airSmooth).connect(saturator).connect(comp).connect(master).connect(ctx.destination);
+    reverb.connect(reverbPre).connect(reverbReturn).connect(subShelf);
+
+    this.dryBus = dryBus;
+    this.reverbBus = reverb;
+    this.master = master;
+    this.noiseBuffer = noiseBuf;
+    this.masterNodes = [dryBus, subShelf, nasalDip, airSmooth, saturator, comp, master, reverb, reverbPre, reverbReturn];
+  }
+
+  private updateAmbient(active: boolean, viewDistance = 1800) {
+    const ctx = this.ctx;
+    if (!ctx || !this.noiseBuffer || !this.dryBus) return;
+    if (!active || !this.volume) {
+      if (this.ambientGain) {
+        const now = ctx.currentTime;
+        this.ambientGain.gain.setTargetAtTime(0, now, 0.12);
+      }
+      return;
+    }
+    if (!this.ambientSource) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      const flt = ctx.createBiquadFilter();
+      flt.type = "lowpass";
+      flt.frequency.value = 260;
+      flt.Q.value = 0.6;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      src.connect(flt).connect(gain).connect(this.dryBus);
+      src.start();
+      this.ambientSource = src;
+      this.ambientFilter = flt;
+      this.ambientGain = gain;
+    }
+    const now = ctx.currentTime;
+    const alt = Math.min(1, Math.max(0, (viewDistance - 400) / 3600));
+    this.ambientFilter?.frequency.setTargetAtTime(175 + 240 * alt, now, 0.25);
+    this.ambientGain?.gain.setTargetAtTime(0.022 + 0.024 * alt, now, 0.25);
+  }
+
   async unlock() {
     if (this.volume === 0) return;
     if (!this.ctx) {
       this.ctx = new AudioContext();
-      this.output = this.ctx.createDynamicsCompressor();
-      this.output.threshold.value = -10;
-      this.output.knee.value = 8;
-      this.output.ratio.value = 4;
-      this.master = this.ctx.createGain();
-      this.master.gain.value = this.volume;
-      this.output.connect(this.master).connect(this.ctx.destination);
+      this.buildAudioGraph(this.ctx);
     }
     const ctx = this.ctx;
     const running = ctx.state === "running" ? Promise.resolve() : ctx.resume();
@@ -80,14 +195,14 @@ export class ReplayAudio {
     await Promise.all([this.loading, running]);
   }
 
-  private fade(voice: Voice, seconds = .015) {
+  private fade(voice: Voice, seconds = .025) {
     const { source, gain } = voice;
     const now = gain.context.currentTime;
     const current = gain.gain.value;
     gain.gain.cancelScheduledValues(now);
     gain.gain.setValueAtTime(current, now);
     gain.gain.linearRampToValueAtTime(0, now + seconds);
-    source.stop(now + seconds);
+    try { source.stop(now + seconds); } catch { /* already stopped */ }
     this.voices.delete(voice);
   }
 
@@ -96,6 +211,7 @@ export class ReplayAudio {
     for (const voice of this.voices) this.fade(voice);
     for (const voice of this.loops.values()) this.fade(voice);
     this.loops.clear();
+    this.updateAmbient(false);
     this.nextSpatial = 0;
     this.last.clear();
   }
@@ -107,11 +223,11 @@ export class ReplayAudio {
     if (this.generation === generation && !document.hidden) this.play(cue, 1, distanceMix(cue, distance), 1, null);
   }
 
-  private play(cue: Cue, level: number, spatial: SpatialMix, rate: number, position: Point3 | null, loop = false) {
+  private play(cue: Cue, level: number, spatial: SpatialMix, rate: number, position: Point3 | null, loop = false, delayOffset = 0) {
     const ctx = this.ctx;
-    if (!ctx || !this.buffer || !this.output || !this.volume || ctx.state !== "running") return null;
+    if (!ctx || !this.buffer || !this.dryBus || !this.reverbBus || !this.volume || ctx.state !== "running") return null;
     const priority = mix[cue][2];
-    if (!loop && this.voices.size >= 6) {
+    if (!loop && this.voices.size >= MAX_VOICES) {
       let lowest: Voice | null = null, value = priority;
       for (const voice of this.voices) {
         const other = mix[voice.cue][2];
@@ -120,20 +236,47 @@ export class ReplayAudio {
       if (!lowest) return null;
       this.fade(lowest);
     }
-    const source = ctx.createBufferSource(), gain = ctx.createGain(), stereo = ctx.createStereoPanner();
+
+    const profile = CUE_PROFILES[cue];
+    const { wet, delaySec } = computeAcousticSend(cue, spatial.distance);
+    const startAt = ctx.currentTime + (loop ? 0 : delaySec + delayOffset);
+
+    const source = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    const stereo = ctx.createStereoPanner();
+    const filter = ctx.createBiquadFilter();
     source.buffer = this.buffer;
     source.playbackRate.value = rate;
-    const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
     filter.Q.value = .707;
     filter.frequency.value = spatial.cutoff;
-    gain.gain.value = loop ? 0 : level * spatial.gain;
-    if (loop) gain.gain.setTargetAtTime(level * spatial.gain, ctx.currentTime, .060);
+
+    const trimmedLevel = level * profile.sampleTrim;
+    gain.gain.value = loop ? 0 : trimmedLevel * spatial.gain;
+    if (loop) gain.gain.setTargetAtTime(trimmedLevel * spatial.gain, ctx.currentTime, .060);
     stereo.pan.value = spatial.pan;
-    source.connect(filter).connect(gain).connect(stereo).connect(this.output);
-    const voice = { cue, source, filter, gain, stereo, level, position };
+
+    source.connect(filter).connect(gain).connect(stereo);
+    stereo.connect(this.dryBus);
+
+    let wetGain: GainNode | null = null;
+    if (wet > 0.03) {
+      wetGain = ctx.createGain();
+      wetGain.gain.value = wet;
+      stereo.connect(wetGain).connect(this.reverbBus);
+    }
+
+    const voice: Voice = { cue, source, filter, gain, stereo, wetGain, level: trimmedLevel, position };
     if (!loop) this.voices.add(voice);
-    source.onended = () => { this.voices.delete(voice); source.disconnect(); filter.disconnect(); gain.disconnect(); stereo.disconnect(); };
+    source.onended = () => {
+      this.voices.delete(voice);
+      source.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+      stereo.disconnect();
+      wetGain?.disconnect();
+    };
+
     const [offset, duration] = bank.clips[cue];
     if (loop) {
       source.loop = true;
@@ -142,13 +285,27 @@ export class ReplayAudio {
       source.start(0, offset);
     } else {
       if (cue === "rotor" || cue === "tracks") {
-        const now = ctx.currentTime, peak = level * spatial.gain;
-        gain.gain.setValueAtTime(0, now);
-        gain.gain.linearRampToValueAtTime(peak, now + .05);
-        gain.gain.setValueAtTime(peak, now + duration - .08);
-        gain.gain.linearRampToValueAtTime(0, now + duration);
+        const peak = trimmedLevel * spatial.gain;
+        gain.gain.setValueAtTime(0, startAt);
+        gain.gain.linearRampToValueAtTime(peak, startAt + .05);
+        gain.gain.setValueAtTime(peak, startAt + duration - .08);
+        gain.gain.linearRampToValueAtTime(0, startAt + duration);
       }
-      source.start(0, offset, duration);
+      source.start(startAt, offset, duration);
+      // 同步叠加物理低频冲击与气浪/尾焰分层，消除干瘪塑料感
+      if (this.noiseBuffer) {
+        triggerPhysicalLayer(
+          ctx,
+          this.noiseBuffer,
+          cue,
+          startAt,
+          level * spatial.gain,
+          spatial.cutoff,
+          this.dryBus,
+          this.reverbBus,
+          wet,
+        );
+      }
     }
     return voice;
   }
@@ -158,6 +315,9 @@ export class ReplayAudio {
     voice.gain.gain.setTargetAtTime(level * spatial.gain, now, .055);
     voice.filter.frequency.setTargetAtTime(spatial.cutoff, now, .055);
     voice.stereo.pan.setTargetAtTime(spatial.pan, now, .055);
+    if (voice.wetGain) {
+      voice.wetGain.gain.setTargetAtTime(computeAcousticSend(voice.cue, spatial.distance).wet, now, .08);
+    }
   }
 
   private updateMovement(at: number) {
@@ -168,18 +328,19 @@ export class ReplayAudio {
       if (!speed) continue;
       const spatial = this.listener.mix(cue, pos);
       const stride = Math.min(1, speed / (cue === "tracks" ? 11 : 32));
-      const level = .36 + .38 * stride;
+      const level = .34 + .36 * stride;
       const other = best.get(cue);
-      if (spatial.gain * level < .028 || (other && other.spatial.gain * other.level >= spatial.gain * level)) continue;
-      best.set(cue, { spatial, level, rate: .88 + .18 * stride });
+      if (spatial.gain * level < .024 || (other && other.spatial.gain * other.level >= spatial.gain * level)) continue;
+      const modelShift = unit.model === "heavyTransportHeli" ? 0.82 : unit.model === "rotorDrone" ? 1.24 : 1.0;
+      best.set(cue, { spatial, level, rate: (.88 + .18 * stride) * modelShift });
     }
     for (const [cue, voice] of this.loops) {
-      if (!best.has(cue)) { this.fade(voice, .12); this.loops.delete(cue); }
+      if (!best.has(cue)) { this.fade(voice, .14); this.loops.delete(cue); }
     }
     for (const [cue, { spatial, level, rate }] of best) {
       const voice = this.loops.get(cue);
       if (voice) {
-        this.updateVoice(voice, spatial, level);
+        this.updateVoice(voice, spatial, level * CUE_PROFILES[cue].sampleTrim);
         voice.source.playbackRate.setTargetAtTime(rate, voice.source.context.currentTime, .10);
       } else {
         const created = this.play(cue, level, spatial, rate, null, true);
@@ -192,6 +353,7 @@ export class ReplayAudio {
     if (to <= from || !this.volume || !this.buffer || !this.ctx || !this.build || document.hidden) return;
     const events = this.events ??= this.build(), now = this.ctx.currentTime;
     this.listener.update(stage);
+    this.updateAmbient(true, stage.viewDistance);
     if (now >= this.nextSpatial) {
       this.nextSpatial = now + .09;
       for (const voice of this.voices) {
@@ -207,21 +369,34 @@ export class ReplayAudio {
       if (!bullets && group === "small") continue;
       const spatial = e.position ? this.listener.mix(e.cue, e.position) : distanceMix(e.cue, 0);
       const gain = e.gain * spatial.gain;
-      if (gain < .025) continue;
+      if (gain < .022) continue;
       const rank = priority + gain + (e.unit === selected ? .7 : 0);
       if (rank > (picks.get(group)?.rank ?? -Infinity)) picks.set(group, { e, spatial, rank });
     }
-    for (const { e, spatial } of [...picks.values()].sort((a, b) => b.rank - a.rank).slice(0, 3)) {
-      const variation = ((Math.round(e.at * 100) + e.unit) % 9 - 4) * .009;
-      if (this.play(e.cue, e.gain, spatial, e.cue === "capture" ? 1 : 1 + variation, e.position)) this.last.set(mix[e.cue][0], now);
+    let slot = 0;
+    for (const { e, spatial } of [...picks.values()].sort((a, b) => b.rank - a.rank).slice(0, 5)) {
+      const spread = CUE_PROFILES[e.cue].pitchSpread;
+      const hash = ((Math.round(e.at * 137) + e.unit * 31) % 19 - 9) / 9;
+      const rate = spread ? 1 + hash * spread : 1;
+      // 微小起音错位（0..24ms），避免齐射或同时命中叠成单声道咔嗒声
+      const microOffset = slot * 0.008 + Math.abs(hash) * 0.006;
+      if (this.play(e.cue, e.gain, spatial, rate, e.position, false, microOffset)) {
+        this.last.set(mix[e.cue][0], now);
+        slot++;
+      }
     }
   }
 
   dispose() {
     this.setScene(null);
-    this.output?.disconnect();
-    this.master?.disconnect();
+    try { this.ambientSource?.stop(); } catch { /* ignore */ }
+    this.ambientSource?.disconnect();
+    this.ambientFilter?.disconnect();
+    this.ambientGain?.disconnect();
+    this.ambientSource = this.ambientFilter = this.ambientGain = null;
+    for (const node of this.masterNodes) node.disconnect();
+    this.masterNodes = [];
     if (this.ctx) void this.ctx.close();
-    this.ctx = this.output = this.master = this.buffer = null;
+    this.ctx = this.dryBus = this.reverbBus = this.master = this.buffer = this.noiseBuffer = null;
   }
 }

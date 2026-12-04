@@ -104,6 +104,7 @@
 .rv-options label { display: flex; gap: 8px; align-items: center; font: inherit; cursor: pointer; min-width: 0; }
 .rv-options input { accent-color: var(--rv-accent, #4cc2ff); margin: 0; }
 .rv-options .rv-option-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rv-opt-stack { display: grid; gap: 5px; padding-top: 4px; border-top: 1px solid rgb(255 255 255 / 0.08); }
 .rv-opt-label { color: var(--rv-fg, #e6e9ee); white-space: nowrap; }
 .rv-segmented {
   display: inline-grid;
@@ -113,9 +114,14 @@
   border-radius: 5px;
   background: rgb(11 16 23 / 0.9);
 }
+.rv-segmented.rv-seg-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: 100%;
+}
 .rv-segmented button {
-  min-width: 48px;
-  padding: 3px 10px;
+  min-width: 40px;
+  padding: 3px 6px;
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -260,10 +266,14 @@
   position: absolute;
   left: 0;
   top: 0;
-  font: 600 11px/1 var(--rv-mono);
-  letter-spacing: 1.5px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  border: 1px solid rgb(255 255 255 / 0.25);
+  background: rgb(9 15 22 / 0.78);
+  font: 700 10px/1.2 var(--rv-mono);
+  letter-spacing: 1.2px;
   text-transform: uppercase;
-  text-shadow: 0 1px 3px #000, 0 0 8px rgb(0 0 0 / 0.8);
+  text-shadow: 0 1px 2px #000;
   white-space: nowrap;
 }
 .rv-zone-label[hidden] { display: none; }

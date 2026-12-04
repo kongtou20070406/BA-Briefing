@@ -216,6 +216,7 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
   const instances = details.Units ?? {};
 
   const entities = new Map<number, Entity>();
+  const cameras = new Map<number, { player: number; lastMs: number; lastXyz: Xyz; samples: [number, Xyz][] }>();
   const offsets: number[] = [];
   const statusOf = (net: number) => entities.get(net)?.status;
   const shots: { ms: number; shooter: number; ammo: number; target: number | null; point: Xyz | null }[] = [];
@@ -234,6 +235,14 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
       const packet = sizedPacket(payload, 2);
       const flags = packet.varint();
       const key = new TextDecoder().decode(packet.blob());
+      if (key === "PlayerCamera") {
+        if (flags & 2) packet.varint();
+        const net = packet.signed(), player = packet.signed();
+        if (flags & 16) packet.blob();
+        const xyz: Xyz = packet.data.length - packet.pos >= 12 ? [packet.f32(), packet.f32(), packet.f32()] : [0, 0, 0];
+        cameras.set(net, { player, lastMs: ms, lastXyz: xyz, samples: [[ms, xyz]] });
+        continue;
+      }
       if (key !== "Unit" && key !== "Missile" && key !== "Supply") continue;
       if (flags & 2) packet.varint(); // 预制体编号
       const net = packet.signed(), player = packet.signed();
@@ -282,6 +291,17 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
       readComponentFrame(payload, ms, statusOf);
     } else if (a === 214) {
       for (const [net, change] of transforms(payload)) {
+        const cam = cameras.get(net);
+        if (cam) {
+          if (change.every(v => v === null)) continue;
+          const xyz = change.map((v, k) => v ?? cam.lastXyz[k]) as Xyz;
+          cam.lastXyz = xyz;
+          if (ms - cam.lastMs >= 950) {
+            cam.lastMs = ms;
+            cam.samples.push([ms, xyz]);
+          }
+          continue;
+        }
         const entity = entities.get(net);
         if (!entity || change.every(v => v === null)) continue;
         const last = entity.track[entity.track.length - 1];
@@ -426,6 +446,12 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
   }
 
   const report = extractReportExtras(model);
+  const cameraTracks = [...cameras.values()]
+    .filter(c => c.samples.length > 1)
+    .map(c => ({
+      player: c.player,
+      track: flatten(c.samples.map(([ms, [x, y, z]]) => ({ t: seconds(ms), p: [x, y, -z] as Xyz }))),
+    }));
   return {
     format: 1,
     match: model.Id,
@@ -449,6 +475,7 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
     control,
     zoneCount: stats.TotalObjectiveZonesCount ?? null,
     ...(report ? { report } : {}),
+    ...(cameraTracks.length ? { cameras: cameraTracks } : {}),
   };
 }
 

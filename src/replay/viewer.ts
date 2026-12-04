@@ -28,7 +28,9 @@ import { assignPlayerStyles, briefingTheme, playerLabels, type PlayerStyle, type
 import { TrailLayer } from "./trails";
 import { UnitLayer } from "./unit-layer";
 import { UnitLabels } from "./unit-labels";
+import { layoutZoneTags } from "./label-layout";
 import { SupplyLayer } from "./supplies";
+import { VisionOverlay, type VisionMode } from "./vision-overlay";
 import { statusAt } from "./unit-status";
 import { openVideoExport, type VideoSize } from "./video-export";
 import { addDeathBars } from "./death-timeline";
@@ -129,6 +131,7 @@ export class ReplayViewer {
   private effects: EffectLayer;
   private zones: ObjectiveLayer;
   private supplies: SupplyLayer;
+  private vision: VisionOverlay;
   private terrain: ReplayTerrain | null = null;
   private map: ReplayMap | null = null;
   private mapIndex: Promise<MapEntry[]> | null = null;
@@ -153,7 +156,9 @@ export class ReplayViewer {
   private touchPan = true;
   private readonly unitLabelsButton = html("button", "", "兵牌");
   private readonly projectionButton = html("button", "", "正交");
+  private readonly visionButton = html("button", "", "视野");
   private projectionSegments: { value: Projection; button: HTMLButtonElement }[] = [];
+  private visionSegments: { value: VisionMode; button: HTMLButtonElement }[] = [];
   private unitLabelsSub: HTMLElement | null = null;
   private captionsSub: HTMLElement | null = null;
   private follow: UnitFollow | null = null;
@@ -259,6 +264,7 @@ export class ReplayViewer {
     this.effects = new EffectLayer(this.stage.scene, this.theme, ratio);
     this.zones = new ObjectiveLayer(this.stage.scene, this.theme);
     this.supplies = new SupplyLayer(this.stage.scene);
+    this.vision = new VisionOverlay(this.stage.scene, this.theme);
 
     this.stage.onFrame = now => this.frame(now);
     this.stage.afterFrame = () => this.updateTransport();
@@ -334,12 +340,19 @@ export class ReplayViewer {
   // ---------------------------------------------------------------- 载入
 
   get scene(): ReplayScene | null { return this.match?.scene ?? null; }
-  /** 为独立地图视图提供地形采样，不暴露渲染器的可变对象。 */
+  /** 为独立地图视图与视野分析提供地形采样（含 3m 林地与建筑掩体），不暴露渲染器可变对象。 */
   surfaceSnapshot() {
     if (!this.terrain) return null;
-    const { bounds, height } = this.terrain;
+    const terrain = this.terrain;
+    const { bounds, height } = terrain;
     const base = this.options.maps.replace(/\/?$/, "/");
-    return { bounds: { ...bounds }, height, minimap: this.map ? base + this.map.entry.slug + "/minimap.jpg" : null };
+    return {
+      bounds: { ...bounds },
+      height,
+      forestAt: (x: number, z: number) => terrain.cover?.forest(x, z) ?? 0,
+      inBuilding: (x: number, y: number, z: number) => terrain.buildingAt(x, y, z) >= 0,
+      minimap: this.map ? base + this.map.entry.slug + "/minimap.jpg" : null,
+    };
   }
   get time() { return this.t; }
   get observer() { return this.observerId; }
@@ -451,6 +464,7 @@ export class ReplayViewer {
     this.terrain = map?.terrain ?? flatTerrain(this.units.light, this.theme, scene);
     this.terrain.setTheme(this.theme);
     this.stage.scene.add(this.terrain.root);
+    this.vision.setTerrain(this.terrain);
   }
 
   // ---------------------------------------------------------------- 观察者、图层、主题
@@ -542,13 +556,28 @@ export class ReplayViewer {
     this.syncSubControls(badgeSub, this.layers.unitLabels);
     badgeGroup.append(layerOption("unitLabels", "显示游戏单位兵牌"), badgeSub);
 
-    // 3. 战场图层：2×2 紧凑开关网格
+    // 3. 战场图层：2×2 紧凑开关网格 + 3D 阵营视野覆盖层切换
     const layersGroup = group("战场图层");
     const layersGrid = html("div", "rv-opt-grid");
     for (const [key, label] of [["trails", "近期轨迹"], ["shots", "射弹与开火"], ["pads", "脚下光斑"], ["supplies", "显示补给"]] as const) {
       layersGrid.append(layerOption(key, label));
     }
-    layersGroup.append(layersGrid);
+    const visRow = html("div", "rv-opt-stack");
+    visRow.append(html("span", "rv-opt-label", "阵营视野叠加（防盲射核查）"));
+    const visSeg = html("div", "rv-segmented rv-seg-4");
+    visSeg.setAttribute("role", "group");
+    visSeg.setAttribute("aria-label", "阵营视野叠加模式");
+    this.visionSegments = [];
+    for (const [value, text] of [["off", "关"], ["alpha", "Alpha"], ["bravo", "Bravo"], ["both", "双方"]] as const) {
+      const btn = html("button", "", text);
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(this.vision?.currentMode === value || (!this.vision && value === "off")));
+      btn.onclick = () => this.setVisionOverlay(value);
+      visSeg.append(btn);
+      this.visionSegments.push({ value, button: btn });
+    }
+    visRow.append(visSeg);
+    layersGroup.append(layersGrid, visRow);
 
     // 4. 击毁报幕：主开关 + 缩进尺寸/不透明度子项
     const captionGroup = group("击毁报幕");
@@ -684,6 +713,7 @@ export class ReplayViewer {
     this.projectiles.setTheme(theme);
     this.effects.setTheme(theme);
     this.zones.setTheme(theme);
+    this.vision.setTheme(theme);
     this.terrain?.setTheme(theme);
     this.root.style.setProperty("--rv-bg", theme.background);
     this.updateFollowReadout();
@@ -769,6 +799,15 @@ export class ReplayViewer {
     proj.title = "切换正交 / 透视投影";
     proj.setAttribute("aria-pressed", String(this.stage?.currentProjection === "perspective"));
     proj.onclick = () => this.setProjectionMode(this.stage.currentProjection === "perspective" ? "orthographic" : "perspective");
+    const vis = this.visionButton;
+    vis.type = "button";
+    vis.title = "循环切换 3D 阵营视野覆盖层（关 / Alpha / Bravo / 双方）";
+    vis.setAttribute("aria-pressed", "false");
+    const visOrder: VisionMode[] = ["off", "alpha", "bravo", "both"];
+    vis.onclick = () => {
+      const idx = visOrder.indexOf(this.vision.currentMode);
+      this.setVisionOverlay(visOrder[(idx + 1) % visOrder.length]);
+    };
     const drag = html("button", "rv-qt-touch", "平移");
     drag.type = "button";
     const updateDrag = () => {
@@ -789,13 +828,29 @@ export class ReplayViewer {
       this.stage.zoomAt(factor);
     };
     tools.append(
-      labels, proj, sep(),
+      labels, proj, vis, sep(),
       drag, sep("rv-qt-touch-sep"),
       button("+", "放大", () => zoom(0.75)),
       button("−", "缩小", () => zoom(1 / 0.75)),
       button("全图", "查看全图", () => this.frameObjectives()),
     );
     return tools;
+  }
+
+  setVisionOverlay(mode: VisionMode) {
+    this.vision.setMode(mode);
+    for (const seg of this.visionSegments) {
+      seg.button.setAttribute("aria-pressed", String(seg.value === mode));
+    }
+    this.visionButton.setAttribute("aria-pressed", String(mode !== "off"));
+    this.visionButton.textContent = mode === "alpha" ? "视野:A" : mode === "bravo" ? "视野:B" : mode === "both" ? "视野:双" : "视野";
+    this.stage.invalidate();
+    this.onChange?.();
+  }
+
+  setTrackedCamera(playerId: number | null) {
+    this.vision.setTrackedCamera(playerId);
+    this.stage.invalidate();
   }
 
   private setProjectionMode(projection: Projection) {
@@ -947,6 +1002,8 @@ export class ReplayViewer {
       setDisplay: (command: ReplayDisplayCommand) => {
         if (command.projection) this.setProjectionMode(command.projection);
         if (command.themeId) this.options.onThemeRequest?.(command.themeId);
+        if (command.visionOverlay) this.setVisionOverlay(command.visionOverlay);
+        if (command.trackCameraPlayerId !== undefined) this.setTrackedCamera(command.trackCameraPlayerId);
         for (const key of ["unitLabels", "trails", "shots", "pads", "supplies", "focus", "captions"] as const) {
           if (command[key] !== undefined) this.setLayer(key, command[key]!);
         }
@@ -964,6 +1021,8 @@ export class ReplayViewer {
         speed: this.speed,
         projection: this.stage.currentProjection,
         themeId: this.theme.id,
+        visionOverlay: this.vision.currentMode,
+        trackCameraPlayerId: this.vision.trackedCameraPlayer,
         layers: {
           unitLabels: this.layers.unitLabels,
           trails: this.layers.trails,
@@ -1144,6 +1203,7 @@ export class ReplayViewer {
     this.projectiles.begin(wpp);
     this.effects.begin(wpp);
     this.terrain?.frame(wpp);
+    if (this.match && this.terrain) this.vision.update(this.match.scene, this.terrain, time);
     this.supplies.draw(time, this.layers.supplies, this.effects);
     this.match?.draw(time, wpp, this.theme, this.layers);
     this.units.end();
@@ -1303,16 +1363,29 @@ export class ReplayViewer {
     const reserved = this.reservedRects();
     const badgeObstacles = [...reserved];
     const labels = this.labelFrame(this.t, animationTime);
-    this.zones.entries().forEach((z, i) => {
+    const zoneCandidates: { id: number; x: number; y: number; w: number; h: number }[] = [];
+    const zoneEntries = this.zones.entries();
+    zoneEntries.forEach((z, i) => {
       const tag = this.zoneTags[i];
       if (!tag) return;
       const p = this.stage.toScreen(z.anchor, screen);
-      const w = tag.offsetWidth / 2 + 2, h = 8;
-      tag.hidden = !p || reserved.some(r => p.x + w > r.left && p.x - w < r.right && p.y + h > r.top && p.y - h < r.bottom);
-      if (tag.hidden || !p) return;
-      tag.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) translate(-50%, -50%)`;
-      tag.style.color = this.theme.objective[z.owner];
-      if (labels) badgeObstacles.push({ left: p.x - w, right: p.x + w, top: p.y - h, bottom: p.y + h });
+      if (!p) { tag.hidden = true; return; }
+      const w = Math.max(36, tag.offsetWidth || (z.name.length * 7 + 14));
+      const h = Math.max(18, tag.offsetHeight || 18);
+      zoneCandidates.push({ id: i, x: p.x, y: p.y, w, h });
+    });
+    const placedZones = layoutZoneTags(zoneCandidates, { width: this.stage.width, height: this.stage.height, reserved });
+    zoneEntries.forEach((z, i) => {
+      const tag = this.zoneTags[i];
+      if (!tag) return;
+      const placed = placedZones.get(i);
+      tag.hidden = !placed;
+      if (!placed) return;
+      tag.style.transform = `translate(${placed.x.toFixed(1)}px, ${placed.y.toFixed(1)}px) translate(-50%, -50%)`;
+      const color = this.theme.objective[z.owner];
+      tag.style.color = color;
+      tag.style.borderColor = color;
+      if (labels) badgeObstacles.push(placed.rect);
     });
     if (labels) this.badges.show(labels, badgeObstacles);
     else this.badges.hide();
@@ -1408,6 +1481,7 @@ export class ReplayViewer {
     this.terrain?.dispose();
     this.zones.clear();
     this.supplies.dispose();
+    this.vision.dispose();
     this.stage.scene.traverse(o => {
       if (!(o instanceof Mesh)) return;
       o.geometry.dispose();

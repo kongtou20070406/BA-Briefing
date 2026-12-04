@@ -84,6 +84,8 @@ export interface SceneFile {
   zones?: { uid: number; name: string; outline: [number, number][] }[];
   /** 从 replay_model.json 无损保留的战报扩展字段，供复盘分析与未来 LLM 消费。 */
   report?: MatchReportExtras;
+  /** 从 session.bin PlayerCamera 解出的玩家游戏内镜头轨迹（~1 Hz，[t, x, y, z, ...]），供反外挂与视角复盘。 */
+  cameras?: { player: number; track: number[] }[];
 }
 
 // ---------------------------------------------------------------- 取样用的结构
@@ -167,6 +169,7 @@ export interface ReplayScene {
   zoneCount: number | null;
   zones: NonNullable<SceneFile["zones"]>;
   report?: MatchReportExtras;
+  cameras: { player: number; track: Float32Array }[];
 }
 
 /** 残骸留在原地的最长时间（秒）；回放流更早移除对象时以移除为准。 */
@@ -208,6 +211,7 @@ export function prepareScene(file: SceneFile): ReplayScene {
     supplyExplosions: file.supplyExplosions ?? [],
     deaths: file.deaths, control: file.control, zoneCount: file.zoneCount ?? null, zones: file.zones ?? [],
     ...(file.report ? { report: file.report } : {}),
+    cameras: (file.cameras ?? []).map(c => ({ player: c.player, track: Float32Array.from(c.track) })),
   };
 }
 

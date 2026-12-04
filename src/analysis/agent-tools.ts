@@ -151,13 +151,15 @@ export const REPLAY_AGENT_TOOL_SCHEMAS: readonly AgentToolSchema[] = [
   },
   {
     name: "set_display",
-    description: "调整 3D 回放显示模式：切换正交/透视投影、底图主题（briefing/satellite/thermal）、预设机位（wide/top/local/objectives）及各图层与兵牌开关。",
+    description: "调整 3D 回放显示模式：切换正交/透视投影、底图主题、阵营视野叠加层（off/alpha/bravo/both）、实录玩家镜头追踪、预设机位及各图层与兵牌开关。",
     parameters: {
       type: "object",
       properties: {
         projection: { type: "string", enum: ["orthographic", "perspective"] },
         themeId: { type: "string", enum: ["briefing", "satellite", "thermal"] },
         view: { type: "string", enum: ["local", "wide", "top", "objectives"] },
+        visionOverlay: { type: "string", enum: ["off", "alpha", "bravo", "both"] },
+        trackCameraPlayerId: { type: ["integer", "null"] },
         unitLabels: { type: "boolean" },
         trails: { type: "boolean" },
         shots: { type: "boolean" },

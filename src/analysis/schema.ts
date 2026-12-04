@@ -148,6 +148,8 @@ export interface ReplayViewContext {
   speed?: number;
   projection?: "orthographic" | "perspective";
   themeId?: string;
+  visionOverlay?: "off" | "alpha" | "bravo" | "both";
+  trackCameraPlayerId?: number | null;
   layers?: {
     unitLabels: boolean;
     trails: boolean;
@@ -169,6 +171,8 @@ export interface ReplayDisplayCommand {
   projection?: "orthographic" | "perspective";
   themeId?: string;
   view?: "local" | "wide" | "top" | "objectives";
+  visionOverlay?: "off" | "alpha" | "bravo" | "both";
+  trackCameraPlayerId?: number | null;
   unitLabels?: boolean;
   trails?: boolean;
   shots?: boolean;

@@ -1,6 +1,6 @@
 import { Vector3 } from "three";
 import type { ReplayStage } from "./stage";
-import { layoutBadges, rectsIntersect, type BadgeCandidate, type LabelRect, type PlacedBadge } from "./label-layout";
+import { layoutBadgeGroups, rectsIntersect, type BadgeCandidate, type LabelRect, type PlacedCell, type PlacedGroup } from "./label-layout";
 import { supplyLabelAt, unitPhase, type ReplayScene, type SceneSupply, type SceneUnit } from "./scene";
 import type { SupplyLayer } from "./supplies";
 import type { UnitLayer } from "./unit-layer";
@@ -32,10 +32,13 @@ export type { LabelRect } from "./label-layout";
 interface BadgeData {
   entity: SceneUnit | SceneSupply;
   selected: boolean;
+  hovered: boolean;
   scale: number;
+  compact: boolean;
   supplyTitle?: { text: string; x: number; y: number };
 }
-type PlacedUnitBadge = PlacedBadge<BadgeData>;
+type PlacedUnitGroup = PlacedGroup<BadgeData>;
+type PlacedUnitCell = PlacedCell<BadgeData>;
 interface LabelFrame {
   stage: ReplayStage; units: UnitLayer; supplies: SupplyLayer; scene: ReplayScene;
   time: number; animationTime: number; styles: Map<number, PlayerStyle>;
@@ -48,7 +51,7 @@ export class UnitLabels {
   private exportCtx?: CanvasRenderingContext2D;
   private art = new Map<string, HTMLImageElement>();
   private tints = new Map<string, HTMLCanvasElement>();
-  private visible: PlacedUnitBadge[] = [];
+  private visible: PlacedUnitGroup[] = [];
   private position = new Vector3();
   private requested = new Set<string>();
   private opacity = foregroundOpacity;
@@ -104,17 +107,23 @@ export class UnitLabels {
   }
 
   pick(x: number, y: number) {
-    const hit = this.visible.find(b => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom);
-    if (!hit) return null;
-    if (hit.memberIds.length > 1 && this.lastSelectedId !== null) {
-      const idx = hit.memberIds.indexOf(this.lastSelectedId);
-      if (idx >= 0) return hit.memberIds[(idx + 1) % hit.memberIds.length];
+    for (const g of this.visible) {
+      if (x < g.left || x > g.right || y < g.top || y > g.bottom) continue;
+      for (const cell of g.cells) {
+        if (x >= cell.left && x <= cell.right && y >= cell.top && y <= cell.bottom) {
+          if (cell.memberIds.length > 1 && this.lastSelectedId !== null) {
+            const idx = cell.memberIds.indexOf(this.lastSelectedId);
+            if (idx >= 0) return cell.memberIds[(idx + 1) % cell.memberIds.length];
+          }
+          return cell.id;
+        }
+      }
     }
-    return hit.id;
+    return null;
   }
 
   showsSupplyTitle(id: number) {
-    return this.visible.some(b => b.id === id && b.item.supplyTitle !== undefined);
+    return this.visible.some(g => g.cells.some(c => c.id === id && c.item.supplyTitle !== undefined));
   }
 
   show(frame: LabelFrame, reserved: LabelRect[]) {
@@ -152,6 +161,7 @@ export class UnitLabels {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const candidates: BadgeCandidate<BadgeData>[] = [];
     const transporting = new Set<number>();
+    const teamOfPlayer = new Map(scene.players.map(p => [p.id, p.team]));
     for (const unit of scene.units) {
       if (!unit.carried.length) continue;
       const { phase, carrier } = unitPhase(unit, time);
@@ -166,30 +176,50 @@ export class UnitLabels {
     const fits = (box: LabelRect) => box.left >= 0 && box.right <= stage.width && box.top >= 0 && box.bottom <= stage.height && !reserved.some(r => rectsIntersect(r, box));
     const viewFactor = Math.min(1, Math.max(0.72, stage.width / 560));
     const maxScale = labelScale * viewFactor;
+    // 大视距或低俯仰角全景下启用紧凑图标模式（不画 120px 宽长英文名，改为同阵营紧凑并排编组条；悬停/选中立即展开全名）
+    const compact = stage.worldPerPixel > 2.35 || (stage.tilt < 0.34 && stage.span > 2200);
+    const stackRadius = compact ? 54 * viewFactor : 22 * viewFactor;
+    const groupRadius = compact ? 76 * viewFactor : 36 * viewFactor;
+
     for (const anchor of units.anchors()) {
       const unit = scene.byId.get(anchor.id);
       if (!unit || (unit.death !== null && time >= unit.death)) continue;
       const p = stage.toScreen(this.position.set(anchor.x, anchor.y, anchor.z));
       if (!p) continue;
       if (p.x < -40 || p.x > stage.width + 40 || p.y < -40 || p.y > stage.height + 60) continue;
-      const x = Math.round(p.x), y = Math.round(p.y) - 8;
+      const x = Math.round(p.x), y = Math.round(p.y) - 6;
       const selected = unit.id === units.selected;
       const hovered = unit.id === units.hovered;
-      const scale = selected ? maxScale : Math.min(maxScale, Math.max(0.5 * viewFactor, 1.9 * viewFactor / Math.max(stage.worldPerPixel, 1)));
-      const halfW = scale * (selected ? 76 : Math.max(36, Math.min(82, ctx.measureText(unit.name + " ×9").width / 2 + 6)));
-      const height = scale * (selected ? 73 : 58);
+      const showTitle = selected || hovered || !compact;
+      const scale = selected
+        ? maxScale
+        : compact
+          ? Math.min(0.76 * viewFactor, Math.max(0.54 * viewFactor, 2.1 * viewFactor / Math.max(stage.worldPerPixel, 1)))
+          : Math.min(maxScale, Math.max(0.58 * viewFactor, 1.95 * viewFactor / Math.max(stage.worldPerPixel, 1)));
+      const cellW = Math.round(58 * scale);
+      const cellH = Math.round(46 * scale);
+      const textHalf = showTitle
+        ? scale * (selected ? 76 : Math.max(32, Math.min(80, ctx.measureText(unit.name + " ×9").width / 2 + 5)))
+        : cellW / 2;
+      const soloW = Math.max(cellW, Math.round(textHalf * 2));
+      const soloH = showTitle ? Math.round(scale * (selected ? 73 : 58)) : cellH;
+      const team = teamOfPlayer.get(unit.player) ?? "alpha";
+      const domain = unit.air ? "air" : "ground";
       candidates.push({
         id: unit.id,
-        item: { entity: unit, selected, scale },
-        mergeKey: selected || hovered ? null : `${unit.player}:${unit.unit}`,
-        mergeRadius: Math.max(24, 34 * scale),
+        item: { entity: unit, selected, hovered, scale, compact: !showTitle },
+        stackKey: selected || hovered ? null : (compact ? `${team}:${unit.unit}` : `${unit.player}:${unit.unit}`),
+        stackRadius,
+        groupKey: selected || hovered ? null : `${team}:${domain}`,
+        groupRadius: unit.air ? Math.round(groupRadius * 0.65) : groupRadius,
         priority: selected ? 3 : hovered ? 2 : 1,
         tieBreaker: unit.cost ?? 0,
         anchorX: x,
         anchorY: y,
-        halfW,
-        height,
-        insetX: 0,
+        cellW,
+        cellH,
+        soloW,
+        soloH,
       });
     }
     for (const { data, anchor } of supplies.visibleEntries()) {
@@ -198,76 +228,117 @@ export class UnitLabels {
       if (p.x < -30 || p.x > stage.width + 30 || p.y < -30 || p.y > stage.height + 50) continue;
       const selected = data.id === units.selected;
       const hovered = data.id === units.hovered;
-      const scale = Math.min(labelScale, Math.max(0.45, 1.5 / stage.worldPerPixel));
-      const x = Math.round(p.x), y = Math.round(p.y + 25 * scale);
-      const baseHalfW = 28 * scale;
-      const baseHeight = 44 * scale;
-      const item: BadgeData = { entity: data, selected, scale };
-      let halfW = baseHalfW;
-      let height = baseHeight;
+      const scale = Math.min(labelScale * 0.85, Math.max(0.46, 1.5 / Math.max(stage.worldPerPixel, 1)));
+      const x = Math.round(p.x), y = Math.round(p.y + 22 * scale);
+      const cellW = Math.round(56 * scale);
+      const cellH = Math.round(44 * scale);
+      const item: BadgeData = { entity: data, selected, hovered, scale, compact };
+      let soloW = cellW;
+      let soloH = cellH;
       const text = selected || hovered ? supplyLabelAt(data, time) : null;
       if (text) {
         const titleHalf = (ctx.measureText(text).width / 2 + 3) * labelScale;
         const tx = Math.max(titleHalf, Math.min(stage.width - titleHalf, x));
-        for (const bottom of [y - baseHeight - 6, y + 20]) {
+        for (const bottom of [y - cellH - 6, y + 20]) {
           const title = { left: tx - titleHalf, right: tx + titleHalf, top: bottom - 14, bottom };
           if (!fits(title)) continue;
           item.supplyTitle = { text, x: tx, y: bottom };
-          halfW = Math.max(halfW, titleHalf);
-          if (bottom < y) height = Math.max(height, y - (bottom - 14));
+          soloW = Math.max(soloW, Math.round(titleHalf * 2));
+          if (bottom < y) soloH = Math.max(soloH, Math.round(y - (bottom - 14)));
           break;
         }
       }
       candidates.push({
         id: data.id,
         item,
-        mergeKey: null,
-        mergeRadius: 0,
+        stackKey: null,
+        stackRadius: 0,
+        groupKey: null,
+        groupRadius: 0,
         priority: selected ? 3 : hovered ? 2 : 0,
         tieBreaker: -1,
         anchorX: x,
         anchorY: y,
-        halfW,
-        height,
-        insetX: 2 * scale,
+        cellW,
+        cellH,
+        soloW,
+        soloH,
       });
     }
-    const shown = layoutBadges(candidates, { width: stage.width, height: stage.height, reserved });
+
+    const shown = layoutBadgeGroups(candidates, {
+      width: stage.width,
+      height: stage.height,
+      reserved,
+      maxCols: 4,
+      maxRows: 2,
+      maxLeash: compact ? 64 : 84,
+    });
+
     let pulsing = false;
-    // 先画错位兵牌的细引导线，压在兵牌底板之下，标明所属 3D 单位真实落点
+    // 1. 先绘制编组条的极短锚定茎线（仅整组 1 根，绝无漫天蜘蛛网）与紧凑背板
     for (let i = shown.length - 1; i >= 0; i--) {
-      const b = shown[i];
-      if (!b.displaced) continue;
-      const entity = b.item.entity;
-      const color = "player" in entity ? styles.get(entity.player)?.color ?? "#cbd5e1" : "#bcc6ce";
-      ctx.save();
-      ctx.globalAlpha = 0.58;
-      ctx.strokeStyle = color;
-      ctx.fillStyle = color;
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.moveTo(b.x, b.y);
-      ctx.lineTo(b.anchorX, b.anchorY + 6);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(b.anchorX, b.anchorY + 6, 2.2, 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.restore();
+      const g = shown[i];
+      const lead = g.cells[0]?.item.entity;
+      const color = lead && "player" in lead ? styles.get(lead.player)?.color ?? "#cbd5e1" : "#bcc6ce";
+      if (g.displaced || g.isDockedStrip) {
+        const dist = Math.hypot(g.stemX - g.anchorX, g.stemY - (g.anchorY + 6));
+        if (dist > 4 && dist <= 88) {
+          ctx.save();
+          ctx.globalAlpha = 0.48;
+          ctx.strokeStyle = color;
+          ctx.fillStyle = color;
+          ctx.lineWidth = 1.15;
+          ctx.beginPath();
+          ctx.moveTo(g.stemX, g.stemY);
+          ctx.lineTo(g.anchorX, g.anchorY + 6);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(g.anchorX, g.anchorY + 6, 2, 0, 2 * Math.PI);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+      if (g.isDockedStrip) {
+        ctx.save();
+        ctx.fillStyle = "rgba(8, 14, 21, 0.72)";
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.75;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(g.left, g.top, g.right - g.left, g.bottom - g.top, 4);
+        ctx.fill();
+        ctx.globalAlpha = 0.42;
+        ctx.stroke();
+        ctx.restore();
+      }
     }
-    // pick() 按优先级从前往后命中。倒序绘制让选中与悬停的标签也在视觉上置顶。
+
+    // 2. 倒序绘制所有兵牌单元，保证选中与悬停永远在最顶层
     for (let i = shown.length - 1; i >= 0; i--) {
-      const b = shown[i];
-      const hasTransport = b.memberIds.some(id => transporting.has(id));
-      const stressed = this.paint(ctx, b, time, animationTime, styles, hasTransport);
-      if (stressed) pulsing = true;
+      const g = shown[i];
+      for (let j = g.cells.length - 1; j >= 0; j--) {
+        const cell = g.cells[j];
+        const hasTransport = cell.memberIds.some(id => transporting.has(id));
+        const stressed = this.paintCell(ctx, cell, g.isDockedStrip, time, animationTime, styles, hasTransport);
+        if (stressed) pulsing = true;
+      }
     }
     ctx.restore();
     return { shown, pulsing };
   }
 
-  private paint(ctx: CanvasRenderingContext2D, badge: PlacedUnitBadge, time: number, animationTime: number, styles: Map<number, PlayerStyle>, transporting: boolean) {
-    const { item, x, y, members, overflowCount } = badge;
-    const { entity, selected, scale } = item;
+  private paintCell(
+    ctx: CanvasRenderingContext2D,
+    cell: PlacedUnitCell,
+    inStrip: boolean,
+    time: number,
+    animationTime: number,
+    styles: Map<number, PlayerStyle>,
+    transporting: boolean,
+  ) {
+    const { item, x, y, members, extraCount } = cell;
+    const { entity, selected, scale, compact } = item;
     const color = "player" in entity ? styles.get(entity.player)?.color ?? "#ddd" : selected ? "#fff" : "#bcc6ce";
     ctx.save();
     ctx.translate(x, y);
@@ -278,15 +349,15 @@ export class UnitLabels {
     };
     const drawCornerPill = (text: string, px: number, py: number, border: string, fg: string) => {
       ctx.save();
-      ctx.font = '700 10px "Segoe UI", sans-serif';
+      ctx.font = '700 11px "Segoe UI", sans-serif';
       const tw = ctx.measureText(text).width;
-      const pw = Math.max(18, tw + 8);
-      const ph = 14;
+      const pw = Math.max(19, tw + 7);
+      const ph = 15;
       const rx = px - pw / 2;
       const ry = py - ph / 2;
-      ctx.fillStyle = "rgba(12, 18, 26, 0.94)";
+      ctx.fillStyle = "rgba(10, 16, 24, 0.96)";
       ctx.strokeStyle = border;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.roundRect(rx, ry, pw, ph, 4);
       ctx.fill();
@@ -297,7 +368,6 @@ export class UnitLabels {
       ctx.fillText(text, px, py + 0.5);
       ctx.restore();
     };
-    // 滑条在合成整层时生效，底板与前景始终保持相同的比例。
     ctx.save();
     ctx.globalAlpha = backgroundOpacity / foregroundOpacity;
     draw("Label_BG", -28, -44, 56, 44);
@@ -320,7 +390,7 @@ export class UnitLabels {
         ctx.scale(labelScale / scale, labelScale / scale);
         title(item.supplyTitle.text, 0, "#fff");
       }
-      if (overflowCount > 0) drawCornerPill(`+${overflowCount}`, -25, -42, "#7f8ea3", "#dce6f2");
+      if (extraCount > 0) drawCornerPill(`+${extraCount}`, 22, -38, "#7f8ea3", "#dce6f2");
       ctx.restore();
       return false;
     }
@@ -379,12 +449,14 @@ export class UnitLabels {
       ctx.fill();
     }
     if (members.length > 1) {
-      drawCornerPill(`×${members.length}`, 26, -42, color, "#ffffff");
+      drawCornerPill(`×${members.length}`, 22, -8, color, "#ffffff");
     }
-    if (overflowCount > 0) {
-      drawCornerPill(`+${overflowCount}`, -26, -42, "#8aa0b8", "#dce6f2");
+    if (extraCount > 0) {
+      drawCornerPill(`+${extraCount}`, -21, -8, "#8aa0b8", "#dce6f2");
     }
-    title(members.length > 1 ? `${unit.name} ×${members.length}` : unit.name, -44, "#fff");
+    if (!inStrip && !compact) {
+      title(members.length > 1 ? `${unit.name} ×${members.length}` : unit.name, -44, "#fff");
+    }
     if (selected) {
       const hp = state.health == null ? "血量未知" : `${Math.round(state.health * 10) / 10}/${state.maxHealth ?? "?"} HP`;
       const stress = level !== null ? ` · ${stressNames[level]}` : state.stressImmune ? " · 不受压制" : "";

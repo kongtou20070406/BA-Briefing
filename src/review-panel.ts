@@ -4,7 +4,7 @@
 import { analyzeScene, formatBriefingMarkdown } from "./analysis/analyzer";
 import { exportPlayerPovEpisode, exportTeamPovEpisode, ReplayAgentToolkit } from "./analysis/agent-tools";
 import type { BriefingBundle, ReplayJumpTarget, TacticalEvent, TacticalEventType, TeamSide } from "./analysis/schema";
-import type { VisibilityTerrain } from "./analysis/visibility";
+import { detectVisionAnomalies, type VisibilityTerrain } from "./analysis/visibility";
 import {
   BatraceClient,
   BatraceError,
@@ -128,6 +128,7 @@ function summarizeToolArgs(args: Record<string, unknown>): string {
 
 export interface ReviewPanelHandle {
   update(scene: ReplayScene | null): void;
+  syncState(): void;
   getBundle(): BriefingBundle | null;
   createToolkit(): ReplayAgentToolkit | null;
 }
@@ -152,22 +153,26 @@ export function mountReviewPanel(
   let activeAbort: AbortController | null = null;
   let selectedPerspectiveValue = "omniscient";
   let allowAiControl = true;
+  let syncVisionUi: (() => void) | null = null;
 
   const root = el("div", "rvp");
   const summaryBox = el("div", "rvp-block");
+  const visionBox = el("div", "rvp-block rvp-vision");
   const aiBox = el("div", "rvp-block rvp-ai");
   const chartBox = el("div", "rvp-block");
   const eventsBox = el("div", "rvp-block");
   const playersBox = el("div", "rvp-block");
   const exportFold = el("details", "rvp-fold");
   const batraceBox = el("details", "rvp-batrace");
-  root.append(summaryBox, aiBox, chartBox, eventsBox, playersBox, exportFold, batraceBox);
+  root.append(summaryBox, visionBox, aiBox, chartBox, eventsBox, playersBox, exportFold, batraceBox);
   host.replaceChildren(root);
 
   function terrainAdapter(): VisibilityTerrain {
     const snap = viewer.surfaceSnapshot();
     return {
       height: (x, z) => (snap ? snap.height(x, z) : 0),
+      forestAt: (x, z) => (snap ? snap.forestAt(x, z) : 0),
+      inBuilding: (x, y, z) => (snap ? snap.inBuilding(x, y, z) : false),
     };
   }
 
@@ -244,6 +249,121 @@ export function mountReviewPanel(
     );
 
     summaryBox.replaceChildren(head, grid, bar, tags);
+  }
+
+  function renderVisionAudit(b: BriefingBundle) {
+    const head = el("div", "rvp-section-title");
+    head.append(el("h3", "", "阵营视野叠加 · 反外挂核查"), el("span", "", "3D 地形/林地通视"));
+
+    const modeBar = el("div", "rvp-filters");
+    const modes: { id: "off" | "alpha" | "bravo" | "both"; label: string }[] = [
+      { id: "off", label: "关闭迷雾" },
+      { id: "alpha", label: "Alpha 视野" },
+      { id: "bravo", label: "Bravo 视野" },
+      { id: "both", label: "双方对照" },
+    ];
+    const currentMode = bridge.getContext().visionOverlay ?? "off";
+    const modeButtons: HTMLButtonElement[] = [];
+    const syncModeButtons = (active: string) => {
+      for (const btn of modeButtons) btn.setAttribute("aria-pressed", String(btn.dataset.mode === active));
+    };
+    let camSelectEl: HTMLSelectElement | null = null;
+    syncVisionUi = () => {
+      const ctx = bridge.getContext();
+      syncModeButtons(ctx.visionOverlay ?? "off");
+      if (camSelectEl) camSelectEl.value = ctx.trackCameraPlayerId != null ? String(ctx.trackCameraPlayerId) : "";
+    };
+    for (const m of modes) {
+      const btn = el("button", "rvp-chip", m.label);
+      btn.type = "button";
+      btn.dataset.mode = m.id;
+      btn.setAttribute("aria-pressed", String(currentMode === m.id));
+      btn.onclick = () => {
+        bridge.setDisplay?.({ visionOverlay: m.id });
+        syncModeButtons(m.id);
+      };
+      modeButtons.push(btn);
+      modeBar.append(btn);
+    }
+
+    const extraRows: HTMLElement[] = [head, modeBar];
+
+    // 若实录回放（.replay.zip）包含 PlayerCamera，提供实录游戏内玩家视角落点追踪
+    if (currentScene?.cameras.length) {
+      const camRow = el("div", "rvp-pov-row");
+      const camSel = el("select");
+      camSel.setAttribute("aria-label", "追踪某位玩家的游戏内实录镜头位置");
+      camSel.add(new Option("不显示实录玩家镜头（PlayerCamera）", ""));
+      for (const cam of currentScene.cameras) {
+        const p = b.players.find(item => item.id === cam.player);
+        camSel.add(new Option(p ? `${p.team.toUpperCase()} · ${p.name} 实录镜头` : `玩家 #${cam.player} 实录镜头`, String(cam.player)));
+      }
+      const curTracked = bridge.getContext().trackCameraPlayerId;
+      camSel.value = curTracked != null ? String(curTracked) : "";
+      camSel.onchange = () => {
+        const pid = camSel.value ? Number(camSel.value) : null;
+        bridge.setDisplay?.({ trackCameraPlayerId: pid });
+      };
+      camSelectEl = camSel;
+      camRow.append(camSel);
+      extraRows.push(camRow);
+    }
+
+    const scanFold = el("details", "rvp-fold");
+    const scanSum = el("summary", "", "盲射 / 视野外异常打击扫描");
+    const scanBody = el("div", "rvp-fold-body");
+    const scanBtn = el("button", "rvp-btn", "扫描本局视野外异常打击");
+    scanBtn.type = "button";
+    const scanNote = el("p", "rvp-note", "检出针对估算迷雾中未点亮目标的远程锁定或高精度盲炮，点击条目直飞现场并开启射手阵营视野核查。");
+    const scanList = el("div", "rvp-events");
+
+    scanBtn.onclick = () => {
+      if (!currentScene) return;
+      scanBtn.disabled = true;
+      scanBtn.textContent = "正在结合地形与林地扫描…";
+      const report = detectVisionAnomalies(currentScene, terrainAdapter(), {
+        catalog: stealthMap.size ? { stealth: stealthMap } : undefined,
+      });
+      scanBtn.disabled = false;
+      scanBtn.textContent = `重新扫描（检出 ${report.anomalies.length} 条候选）`;
+      scanList.replaceChildren();
+
+      if (!report.anomalies.length) {
+        scanNote.textContent = `已扫描 ${report.scannedEvents} 次非轻武器交战，未检出显著的无视野远程打击异常。${report.disclaimer}`;
+        return;
+      }
+      const summaryLine = report.byPlayer
+        .slice(0, 4)
+        .map(p => `${p.playerName}(高疑 ${p.highCount}/共 ${p.totalCount})`)
+        .join(" · ");
+      scanNote.textContent = `统计：${summaryLine}。${report.disclaimer}`;
+
+      for (const a of report.anomalies.slice(0, 30)) {
+        const btn = el("button", `rvp-event imp-${a.confidence === "high" ? 3 : 2}`);
+        btn.type = "button";
+        const meta = el("div", "rvp-event-meta");
+        meta.append(
+          el("time", "", clock(a.t)),
+          el("span", "rvp-tag", a.confidence === "high" ? "高疑盲射" : "中疑盲射"),
+          el("span", "rvp-zone-tag", `${a.shooterTeam.toUpperCase()} · ${a.shooterPlayerName}`),
+        );
+        btn.append(meta, el("p", "", a.summary));
+        btn.onclick = () => {
+          bridge.setDisplay?.({
+            visionOverlay: a.shooterTeam,
+            trackCameraPlayerId: currentScene?.cameras.some(c => c.player === a.shooterPlayerId) ? a.shooterPlayerId : null,
+          });
+          syncModeButtons(a.shooterTeam);
+          jumpToTarget({ t: Math.max(0, a.t - 1), x: a.targetPos[0], z: a.targetPos[1], span: 1200, pause: true });
+        };
+        scanList.append(btn);
+      }
+    };
+
+    scanBody.append(scanBtn, scanNote, scanList);
+    scanFold.append(scanSum, scanBody);
+    extraRows.push(scanFold);
+    visionBox.replaceChildren(...extraRows);
   }
 
   function renderAiSection(b: BriefingBundle) {
@@ -817,7 +937,8 @@ export function mountReviewPanel(
       currentMatchId = null;
       chatHistory = [];
       bundle = null;
-      summaryBox.replaceChildren(el("p", "rvp-empty", "载入一场对局后，这里将生成战局总览、自接 Token/API 的 AI 复盘与操控助手，以及关键事件流。"));
+      summaryBox.replaceChildren(el("p", "rvp-empty", "载入一场对局后，这里将生成战局总览、阵营视野叠加、自接 Token/API 的 AI 复盘与操控助手，以及关键事件流。"));
+      visionBox.replaceChildren();
       aiBox.replaceChildren();
       chartBox.replaceChildren();
       eventsBox.replaceChildren();
@@ -832,6 +953,7 @@ export function mountReviewPanel(
     }
     bundle = analyzeScene(scene, { specNames });
     renderSummary(bundle);
+    renderVisionAudit(bundle);
     renderAiSection(bundle);
     renderChart(bundle);
     renderEvents(bundle);
@@ -844,6 +966,7 @@ export function mountReviewPanel(
 
   return {
     update: renderAll,
+    syncState: () => syncVisionUi?.(),
     getBundle: () => bundle,
     createToolkit: makeToolkit,
   };
