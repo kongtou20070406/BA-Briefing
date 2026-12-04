@@ -159,7 +159,7 @@ describe("agent-loop toolkit & player POV simulation", () => {
     const evRes = toolkit.executeTool("query_events", { types: ["engagement_cluster"], limit: 5 }) as { events: { t: number }[] };
     expect(evRes.events.length).toBeGreaterThan(0);
     const slice = toolkit.executeTool("inspect_time_slice", { t: evRes.events[0].t, playerId: scene.players[0].id }) as { mode: string };
-    expect(slice.mode).toBe("player_pov_estimated_los");
+    expect(slice.mode).toBe("team_shared_fow_player_focus");
     const traced = toolkit.executeTool("trace_unit", { unitId: scene.units[0].id }) as { id: number; waypoints: unknown[] };
     expect(traced.id).toBe(scene.units[0].id);
     toolkit.executeTool("focus_camera", { t: 600, x: 2000, z: -2000 });

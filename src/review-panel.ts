@@ -1,9 +1,9 @@
-// 战术复盘面板：直接消费 BriefingBundle v1、提供点击直飞镜头的关键事件流、
-// 战局兵力/战损走势图、一键导出 LLM 摘要与单玩家视角（POV）训练样本，以及 BATrace 社区查人。
+// 战术复盘面板：直接消费 BriefingBundle v1，提供自备 Token/API 的多步 AI 战局助手与回放辅助操控、
+// 战局兵力/战损走势图、点击直飞镜头的关键事件流、折叠式离线数据导出（含阵营共享视野 POV），以及 BATrace 社区查人。
 
 import { analyzeScene, formatBriefingMarkdown } from "./analysis/analyzer";
-import { exportPlayerPovEpisode, ReplayAgentToolkit } from "./analysis/agent-tools";
-import type { BriefingBundle, TacticalEvent, TacticalEventType } from "./analysis/schema";
+import { exportPlayerPovEpisode, exportTeamPovEpisode, ReplayAgentToolkit } from "./analysis/agent-tools";
+import type { BriefingBundle, ReplayJumpTarget, TacticalEvent, TacticalEventType, TeamSide } from "./analysis/schema";
 import type { VisibilityTerrain } from "./analysis/visibility";
 import {
   BatraceClient,
@@ -13,6 +13,17 @@ import {
   getSavedBatraceProxy,
   setSavedBatraceProxy,
 } from "./integrations/batrace";
+import {
+  clearLlmConfig,
+  DEFAULT_LLM_CONFIG,
+  LLM_PROVIDER_PRESETS,
+  loadLlmConfig,
+  normalizeBaseUrl,
+  OpenAIAgentProvider,
+  saveLlmConfig,
+  type OpenAIAgentConfig,
+} from "./llm/openai-agent";
+import type { AgentPerspective, AssistantMessage } from "./llm/types";
 import { clock, type ReplayScene, type ReplayViewer } from "./replay";
 
 type FilterKind = "all" | TacticalEventType;
@@ -33,6 +44,37 @@ const TYPE_LABEL: Record<TacticalEventType, string> = {
   building_barrage: "拆楼",
 };
 
+const TOOL_LABEL: Record<string, string> = {
+  get_match_overview: "总览战报",
+  query_events: "检索事件",
+  inspect_time_slice: "查看时刻切片",
+  trace_unit: "追踪单位",
+  check_visibility: "核验视野",
+  focus_camera: "飞跃镜头",
+  set_playback: "控制播放",
+  select_unit: "选中单位",
+  set_display: "调整视图",
+};
+
+const QUICK_PROMPTS: { label: string; prompt: string }[] = [
+  {
+    label: "复盘关键转折点",
+    prompt: "请分析本局最关键的 3 个转折点与战损原因，引用 [mm:ss @ x,z] 锚点，并把镜头定位到最关键的一次交战。",
+  },
+  {
+    label: "定位最惨烈团战",
+    prompt: "请找出双方战损最高的一次团战，帮我把 3D 镜头直接跳转过去并暂停，简要说明双方兵力投入与胜负原因。",
+  },
+  {
+    label: "卫星+透视全景",
+    prompt: "请帮我切换到卫星地形主题、透视投影、开启真实兵牌，并缩放到目标区全景。",
+  },
+  {
+    label: "评估前5分钟开局",
+    prompt: "请严格按当前选定视角（若为阵营战争迷雾则只基于己方共享视野）评估前 5 分钟的开局部署与抢点得失，给出关键时间锚点。",
+  },
+];
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = "") {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -47,6 +89,41 @@ function downloadText(filename: string, content: string, mime: string) {
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+
+/** 安全渲染 AI 回复正文：仅使用文本节点，并把 [mm:ss] / [mm:ss @ x,z] 转为可点击飞镜头的按钮。 */
+function renderRichReply(container: HTMLElement, text: string, onAnchor: (target: ReplayJumpTarget) => void) {
+  container.replaceChildren();
+  const re = /\[(\d{1,2}):(\d{2})(?:\s*@\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?))?\]/g;
+  const lines = text.split(/\r?\n/);
+  lines.forEach((line, lineIdx) => {
+    if (lineIdx > 0) container.append(document.createElement("br"));
+    let last = 0;
+    let m: RegExpExecArray | null;
+    re.lastIndex = 0;
+    while ((m = re.exec(line)) !== null) {
+      if (m.index > last) container.append(document.createTextNode(line.slice(last, m.index)));
+      const t = Number(m[1]) * 60 + Number(m[2]);
+      const target: ReplayJumpTarget = m[3] !== undefined && m[4] !== undefined
+        ? { t, x: Number(m[3]), z: Number(m[4]), span: 980, pause: false }
+        : { t, pause: false };
+      const btn = el("button", "rvp-anchor-btn", m[0]);
+      btn.type = "button";
+      btn.title = "点击跳转 3D 镜头至此时间/位置";
+      btn.onclick = () => onAnchor(target);
+      container.append(btn);
+      last = m.index + m[0].length;
+    }
+    if (last < line.length) container.append(document.createTextNode(line.slice(last)));
+  });
+}
+
+function summarizeToolArgs(args: Record<string, unknown>): string {
+  const pairs = Object.entries(args)
+    .filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .slice(0, 3)
+    .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`);
+  return pairs.join(", ");
 }
 
 export interface ReviewPanelHandle {
@@ -65,17 +142,26 @@ export function mountReviewPanel(
   let specNames = new Map<number, string>();
   let stealthMap = new Map<number, number>();
   let currentScene: ReplayScene | null = null;
+  let currentMatchId: number | null = null;
   let bundle: BriefingBundle | null = null;
   let filter: FilterKind = "all";
 
+  // AI 战局助手状态
+  let llmConfig: OpenAIAgentConfig = loadLlmConfig();
+  let chatHistory: AssistantMessage[] = [];
+  let activeAbort: AbortController | null = null;
+  let selectedPerspectiveValue = "omniscient";
+  let allowAiControl = true;
+
   const root = el("div", "rvp");
   const summaryBox = el("div", "rvp-block");
+  const aiBox = el("div", "rvp-block rvp-ai");
   const chartBox = el("div", "rvp-block");
   const eventsBox = el("div", "rvp-block");
   const playersBox = el("div", "rvp-block");
-  const exportBox = el("div", "rvp-block");
+  const exportFold = el("details", "rvp-fold");
   const batraceBox = el("details", "rvp-batrace");
-  root.append(summaryBox, chartBox, eventsBox, playersBox, exportBox, batraceBox);
+  root.append(summaryBox, aiBox, chartBox, eventsBox, playersBox, exportFold, batraceBox);
   host.replaceChildren(root);
 
   function terrainAdapter(): VisibilityTerrain {
@@ -85,13 +171,37 @@ export function mountReviewPanel(
     };
   }
 
+  function makeToolkit(): ReplayAgentToolkit | null {
+    if (!currentScene) return null;
+    return new ReplayAgentToolkit(currentScene, terrainAdapter(), {
+      bridge,
+      specNames,
+      catalog: stealthMap.size ? { stealth: stealthMap } : undefined,
+    });
+  }
+
+  function jumpToTarget(target: ReplayJumpTarget) {
+    bridge.jumpTo(target);
+    hooks.onJump?.();
+  }
+
   function jumpToEvent(ev: TacticalEvent) {
-    bridge.jumpTo({
+    jumpToTarget({
       t: Math.max(0, ev.t - 1.5),
       ...(ev.position ? { x: ev.position[0], z: ev.position[1], span: 980 } : {}),
       pause: false,
     });
-    hooks.onJump?.();
+  }
+
+  function parsePerspective(val: string, b: BriefingBundle): AgentPerspective {
+    if (val === "team:alpha") return { team: "alpha" };
+    if (val === "team:bravo") return { team: "bravo" };
+    if (val.startsWith("player:")) {
+      const pid = Number(val.slice("player:".length));
+      const p = b.players.find(item => item.id === pid);
+      if (p) return { team: p.team, playerId: p.id };
+    }
+    return "omniscient";
   }
 
   function renderSummary(b: BriefingBundle) {
@@ -136,6 +246,310 @@ export function mountReviewPanel(
     summaryBox.replaceChildren(head, grid, bar, tags);
   }
 
+  function renderAiSection(b: BriefingBundle) {
+    const provider = () => new OpenAIAgentProvider(llmConfig);
+    const head = el("div", "rvp-head");
+    const statusPill = el("span", "rvp-pill");
+    const syncPill = () => {
+      const ready = provider().isConfigured();
+      statusPill.textContent = ready ? `已就绪 · ${llmConfig.model}` : "待配置 Token / API";
+      statusPill.classList.toggle("is-ready", ready);
+    };
+    syncPill();
+    head.append(el("h3", "", "AI 战局助手 · 辅助操控"), statusPill);
+
+    // 1. 自备 API 配置折叠区（未配置时默认展开，保存后自动收起）
+    const cfgFold = el("details", "rvp-ai-cfg");
+    cfgFold.open = !provider().isConfigured();
+    const cfgSummary = el("summary", "", "接口配置（自备 OpenAI 兼容 Token / API）");
+    const cfgBody = el("div", "rvp-ai-cfg-body");
+
+    const presetBar = el("div", "rvp-ai-presets");
+    const urlInput = el("input");
+    urlInput.type = "url";
+    urlInput.placeholder = "https://api.deepseek.com/v1";
+    urlInput.value = llmConfig.baseUrl;
+    urlInput.setAttribute("aria-label", "API Base URL");
+
+    const keyWrap = el("div", "rvp-key-wrap");
+    const keyInput = el("input");
+    keyInput.type = "password";
+    keyInput.placeholder = "sk-...（本地 Ollama 可留空）";
+    keyInput.value = llmConfig.apiKey;
+    keyInput.autocomplete = "off";
+    keyInput.spellcheck = false;
+    keyInput.setAttribute("aria-label", "API Token");
+    const toggleKey = el("button", "rvp-mini-btn", "显");
+    toggleKey.type = "button";
+    toggleKey.title = "显示或隐藏 Token";
+    toggleKey.onclick = () => {
+      const show = keyInput.type === "password";
+      keyInput.type = show ? "text" : "password";
+      toggleKey.textContent = show ? "隐" : "显";
+    };
+    keyWrap.append(keyInput, toggleKey);
+
+    const modelInput = el("input");
+    modelInput.type = "text";
+    modelInput.placeholder = "模型名，如 deepseek-chat / gpt-4o-mini";
+    modelInput.value = llmConfig.model;
+    modelInput.setAttribute("aria-label", "模型名称");
+
+    for (const preset of LLM_PROVIDER_PRESETS) {
+      const chip = el("button", "rvp-chip", preset.label);
+      chip.type = "button";
+      chip.onclick = () => {
+        urlInput.value = preset.baseUrl;
+        modelInput.value = preset.defaultModel;
+        cfgNote.textContent = preset.requiresKey
+          ? `已填入 ${preset.label} 预设，请补全 API Token 后点击保存。`
+          : `已填入 ${preset.label} 本地预设（无需 Token），可直接测试连接。`;
+      };
+      presetBar.append(chip);
+    }
+
+    const cfgRow = (label: string, control: HTMLElement) => {
+      const row = el("label", "rvp-ai-field");
+      row.append(el("span", "", label), control);
+      return row;
+    };
+
+    const cfgActions = el("div", "rvp-ai-cfg-actions");
+    const saveBtn = el("button", "rvp-btn primary", "保存配置");
+    saveBtn.type = "button";
+    const testBtn = el("button", "rvp-btn", "测试连接");
+    testBtn.type = "button";
+    const clearBtn = el("button", "rvp-mini-btn", "清除");
+    clearBtn.type = "button";
+    cfgActions.append(saveBtn, testBtn, clearBtn);
+
+    const cfgNote = el("p", "rvp-note", "Token 仅保存于当前浏览器 localStorage，直接请求你填写的接口，不经本项目服务器。");
+
+    const readConfigInputs = (): OpenAIAgentConfig => ({
+      baseUrl: normalizeBaseUrl(urlInput.value),
+      apiKey: keyInput.value.trim(),
+      model: modelInput.value.trim(),
+      maxSteps: llmConfig.maxSteps,
+    });
+
+    saveBtn.onclick = () => {
+      llmConfig = readConfigInputs();
+      saveLlmConfig(llmConfig);
+      syncPill();
+      if (provider().isConfigured()) {
+        cfgNote.textContent = `已保存本地配置（${llmConfig.model}），可直接提问或下达回放操作指令。`;
+        cfgFold.open = false;
+      } else {
+        cfgNote.textContent = "配置已暂存，但尚缺 Base URL、Model 或 API Token。";
+      }
+    };
+
+    testBtn.onclick = async () => {
+      llmConfig = readConfigInputs();
+      saveLlmConfig(llmConfig);
+      syncPill();
+      testBtn.disabled = true;
+      cfgNote.textContent = "正在验证接口连通性与鉴权…";
+      const res = await provider().testConnection();
+      cfgNote.textContent = res.message;
+      testBtn.disabled = false;
+    };
+
+    clearBtn.onclick = () => {
+      clearLlmConfig();
+      llmConfig = { ...DEFAULT_LLM_CONFIG };
+      urlInput.value = llmConfig.baseUrl;
+      keyInput.value = "";
+      modelInput.value = llmConfig.model;
+      syncPill();
+      cfgNote.textContent = "已清除本机保存的 API 配置与 Token。";
+    };
+
+    cfgBody.append(
+      presetBar,
+      cfgRow("Base URL", urlInput),
+      cfgRow("API Token", keyWrap),
+      cfgRow("Model", modelInput),
+      cfgActions,
+      cfgNote,
+    );
+    cfgFold.append(cfgSummary, cfgBody);
+
+    // 2. 视野模式（上帝视角 / Alpha 阵营共享视野 / Bravo 阵营共享视野 / 阵营内单玩家聚焦）+ AI 操控开关
+    const bar = el("div", "rvp-ai-bar");
+    const perspSel = el("select");
+    perspSel.setAttribute("aria-label", "AI 观察视角与战争迷雾模式");
+    perspSel.add(new Option("上帝复盘视角（全图数据）", "omniscient"));
+    perspSel.add(new Option("Alpha 阵营视野（队友共享 FoW）", "team:alpha"));
+    perspSel.add(new Option("Bravo 阵营视野（队友共享 FoW）", "team:bravo"));
+    const playerGroup = document.createElement("optgroup");
+    playerGroup.label = "阵营共享视野 · 聚焦单玩家指挥";
+    for (const p of b.players) {
+      playerGroup.append(new Option(`${p.team.toUpperCase()} 共享视野 · ${p.name}`, `player:${p.id}`));
+    }
+    perspSel.append(playerGroup);
+    if ([...perspSel.options].some(o => o.value === selectedPerspectiveValue)) {
+      perspSel.value = selectedPerspectiveValue;
+    } else {
+      selectedPerspectiveValue = "omniscient";
+      perspSel.value = "omniscient";
+    }
+    perspSel.onchange = () => { selectedPerspectiveValue = perspSel.value; };
+
+    const ctrlLabel = el("label", "rvp-ai-toggle");
+    const ctrlBox = el("input");
+    ctrlBox.type = "checkbox";
+    ctrlBox.checked = allowAiControl;
+    ctrlBox.onchange = () => { allowAiControl = ctrlBox.checked; };
+    ctrlLabel.append(ctrlBox, "允许 AI 操控镜头/播放/图层");
+    bar.append(perspSel, ctrlLabel);
+
+    // 3. 快捷提问与辅助操控指令芯片
+    const quickBar = el("div", "rvp-ai-prompts");
+    const chatLog = el("div", "rvp-ai-chat");
+    const renderEmptyChat = () => {
+      if (chatLog.childElementCount) return;
+      chatLog.append(el("p", "rvp-empty", "可直接询问战局转折、视野盲区，或直接发操作指令（如“切到卫星透视视角”、“定位并跟拍最贵防空”）。"));
+    };
+    renderEmptyChat();
+
+    const form = el("form", "rvp-ai-form");
+    const textarea = el("textarea");
+    textarea.rows = 2;
+    textarea.placeholder = "输入复盘问题或辅助操作指令（Enter 发送，Shift+Enter 换行）";
+    textarea.setAttribute("aria-label", "向 AI 战局助手提问或下达操作指令");
+
+    const formActions = el("div", "rvp-ai-form-actions");
+    const sendBtn = el("button", "rvp-btn primary", "发送");
+    sendBtn.type = "submit";
+    const clearChatBtn = el("button", "rvp-mini-btn", "清空");
+    clearChatBtn.type = "button";
+    clearChatBtn.onclick = () => {
+      if (activeAbort) { activeAbort.abort(); activeAbort = null; }
+      chatHistory = [];
+      chatLog.replaceChildren();
+      renderEmptyChat();
+    };
+    formActions.append(sendBtn, clearChatBtn);
+    form.append(textarea, formActions);
+
+    const runPrompt = async (question: string) => {
+      const q = question.trim();
+      if (!q || !bundle) return;
+      if (activeAbort) {
+        activeAbort.abort();
+        activeAbort = null;
+        return;
+      }
+      // 读取最新输入框中的配置（防止用户填完忘点保存）
+      const draft = readConfigInputs();
+      if (draft.baseUrl && draft.model) {
+        llmConfig = draft;
+      }
+      const p = provider();
+      if (!p.isConfigured()) {
+        cfgFold.open = true;
+        cfgNote.textContent = "请先填写有效的 API Token 与 Model（本地 Ollama 可留空 Token）。";
+        return;
+      }
+
+      if (chatLog.querySelector(".rvp-empty")) chatLog.replaceChildren();
+      const userMsg = el("div", "rvp-msg role-user", q);
+      const botMsg = el("div", "rvp-msg role-assistant");
+      const statusEl = el("div", "rvp-ai-status", "准备中…");
+      const toolLog = el("div", "rvp-tool-log");
+      const bodyEl = el("div", "rvp-msg-body");
+      botMsg.append(statusEl, toolLog, bodyEl);
+      chatLog.append(userMsg, botMsg);
+      chatLog.scrollTop = chatLog.scrollHeight;
+
+      const controller = new AbortController();
+      activeAbort = controller;
+      sendBtn.textContent = "中止";
+      textarea.disabled = true;
+
+      const perspective = parsePerspective(selectedPerspectiveValue, b);
+      const toolkit = makeToolkit() ?? undefined;
+      let finalAnswer = "";
+
+      try {
+        for await (const chunk of p.ask({
+          bundle: b,
+          question: q,
+          history: chatHistory,
+          toolkit,
+          loop: { perspective, allowControl: allowAiControl, maxSteps: llmConfig.maxSteps },
+          signal: controller.signal,
+        })) {
+          if (chunk.status) statusEl.textContent = chunk.status;
+          if (chunk.toolCall) {
+            const label = TOOL_LABEL[chunk.toolCall.name] ?? chunk.toolCall.name;
+            const summary = summarizeToolArgs(chunk.toolCall.arguments);
+            const chip = el("span", "rvp-tool-chip running", summary ? `${label}(${summary})` : label);
+            chip.dataset.callId = chunk.toolCall.id;
+            toolLog.append(chip);
+          }
+          if (chunk.toolResult) {
+            const chip = toolLog.querySelector<HTMLElement>(`[data-call-id="${CSS.escape(chunk.toolResult.callId)}"]`);
+            if (chip) {
+              chip.classList.remove("running");
+              const out = chunk.toolResult.output as { ok?: boolean; error?: string; skipped?: boolean } | null;
+              const failed = Boolean(out && (out.error || out.ok === false));
+              chip.classList.add(failed ? "warn" : "ok");
+            }
+          }
+          if (chunk.text) {
+            finalAnswer = chunk.text;
+            renderRichReply(bodyEl, finalAnswer, jumpToTarget);
+          }
+          chatLog.scrollTop = chatLog.scrollHeight;
+        }
+        statusEl.remove();
+        if (finalAnswer) {
+          chatHistory.push({ role: "user", content: q }, { role: "assistant", content: finalAnswer });
+          if (chatHistory.length > 16) chatHistory = chatHistory.slice(-16);
+        }
+      } catch (err) {
+        statusEl.remove();
+        bodyEl.replaceChildren(el("p", "rvp-ai-err", (err as Error).message));
+      } finally {
+        if (activeAbort === controller) activeAbort = null;
+        sendBtn.textContent = "发送";
+        textarea.disabled = false;
+        textarea.focus();
+        chatLog.scrollTop = chatLog.scrollHeight;
+      }
+    };
+
+    for (const item of QUICK_PROMPTS) {
+      const chip = el("button", "rvp-chip", item.label);
+      chip.type = "button";
+      chip.onclick = () => void runPrompt(item.prompt);
+      quickBar.append(chip);
+    }
+
+    form.onsubmit = e => {
+      e.preventDefault();
+      if (activeAbort) {
+        activeAbort.abort();
+        activeAbort = null;
+        return;
+      }
+      const q = textarea.value;
+      if (!q.trim()) return;
+      textarea.value = "";
+      void runPrompt(q);
+    };
+    textarea.onkeydown = e => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    };
+
+    aiBox.replaceChildren(head, cfgFold, bar, quickBar, chatLog, form);
+  }
+
   function renderChart(b: BriefingBundle) {
     const title = el("div", "rvp-section-title");
     title.append(el("h3", "", "在场兵力走势"), el("span", "", "点击跳至对应时刻"));
@@ -168,8 +582,7 @@ export function mountReviewPanel(
     svg.addEventListener("click", e => {
       const r = svg.getBoundingClientRect();
       const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
-      bridge.jumpTo({ t: frac * b.meta.duration, pause: false });
-      hooks.onJump?.();
+      jumpToTarget({ t: frac * b.meta.duration, pause: false });
     });
 
     const legend = el("div", "rvp-chart-legend");
@@ -236,20 +649,19 @@ export function mountReviewPanel(
     playersBox.replaceChildren(details);
   }
 
-  function renderExport(b: BriefingBundle) {
-    const title = el("div", "rvp-section-title");
-    title.append(el("h3", "", "AI / 复盘数据接口"), el("span", "", `Schema v${b.schemaVersion}`));
-
-    const status = el("p", "rvp-note", "已预留 BriefingBundle 与单玩家战争迷雾视角（POV）样本导出，可直接喂给大模型复盘或离线学习。");
+  function renderExportFold(b: BriefingBundle) {
+    const sum = el("summary", "", `离线数据导出（MD / Bundle v${b.schemaVersion} / 阵营 POV）`);
+    const body = el("div", "rvp-fold-body");
+    const status = el("p", "rvp-note", "供离线训练、脚本复盘或粘贴到外部对话工具使用。");
     const actions = el("div", "rvp-actions");
 
-    const copyMd = el("button", "rvp-btn primary", "复制战报摘要 (MD)");
+    const copyMd = el("button", "rvp-btn", "复制战报摘要 (MD)");
     copyMd.type = "button";
     copyMd.onclick = async () => {
       const md = formatBriefingMarkdown(b);
       try {
         await navigator.clipboard.writeText(md);
-        status.textContent = `已复制 Markdown 摘要（${md.length} 字符，约 ${Math.round(md.length / 2.2)} tokens），可直接粘贴给 LLM。`;
+        status.textContent = `已复制 Markdown 摘要（${md.length} 字符）。`;
       } catch {
         downloadText(`BA-Briefing-${b.meta.matchId}-summary.md`, md, "text/markdown;charset=utf-8");
         status.textContent = "剪贴板不可用，已改为下载 Markdown 文件。";
@@ -260,31 +672,40 @@ export function mountReviewPanel(
     dlBundle.type = "button";
     dlBundle.onclick = () => {
       downloadText(`BA-Briefing-${b.meta.matchId}-bundle.json`, JSON.stringify(b, null, 2), "application/json");
-      status.textContent = `已导出 BriefingBundle v${b.schemaVersion}（${b.events.length} 事件 / ${b.slices.length} 时间桶）。`;
+      status.textContent = `已导出 BriefingBundle v${b.schemaVersion}。`;
     };
     actions.append(copyMd, dlBundle);
 
     const povRow = el("div", "rvp-pov-row");
-    const playerSel = el("select");
-    playerSel.setAttribute("aria-label", "选择要模拟视角的玩家");
+    const povSel = el("select");
+    povSel.setAttribute("aria-label", "选择要导出的战争迷雾 POV 视角");
+    povSel.add(new Option("Alpha 阵营共享视野 POV", "team:alpha"));
+    povSel.add(new Option("Bravo 阵营共享视野 POV", "team:bravo"));
     for (const p of b.players) {
-      playerSel.add(new Option(`${p.team.toUpperCase()} · ${p.name}`, String(p.id)));
+      povSel.add(new Option(`${p.team.toUpperCase()} 共享视野 · ${p.name}`, `player:${p.id}`));
     }
-    const dlPov = el("button", "rvp-btn", "导出玩家视角 POV");
+    const dlPov = el("button", "rvp-btn", "导出 POV 样本");
     dlPov.type = "button";
     dlPov.onclick = () => {
       if (!currentScene) return;
-      const pid = Number(playerSel.value);
-      const episode = exportPlayerPovEpisode(currentScene, terrainAdapter(), pid, {
-        stepSec: 15,
-        catalog: stealthMap.size ? { stealth: stealthMap } : undefined,
-      });
-      downloadText(`BA-Briefing-${b.meta.matchId}-pov-${pid}.json`, JSON.stringify(episode), "application/json");
-      status.textContent = `已导出 ${episode.playerName} 的战争迷雾视角样本（${episode.frames.length} 帧，步长 ${episode.stepSec}s，未点亮敌军已过滤）。`;
+      const val = povSel.value;
+      const catalog = stealthMap.size ? { stealth: stealthMap } : undefined;
+      if (val.startsWith("team:")) {
+        const team = val.slice(5) as TeamSide;
+        const ep = exportTeamPovEpisode(currentScene, terrainAdapter(), team, { stepSec: 15, catalog });
+        downloadText(`BA-Briefing-${b.meta.matchId}-team-pov-${team}.json`, JSON.stringify(ep), "application/json");
+        status.textContent = `已导出 ${team.toUpperCase()} 阵营共享视野样本（${ep.frames.length} 帧，队友共享视野，未点亮敌军已剔除）。`;
+      } else {
+        const pid = Number(val.slice("player:".length));
+        const ep = exportPlayerPovEpisode(currentScene, terrainAdapter(), pid, { stepSec: 15, catalog });
+        downloadText(`BA-Briefing-${b.meta.matchId}-player-pov-${pid}.json`, JSON.stringify(ep), "application/json");
+        status.textContent = `已导出 ${ep.playerName} 阵营共享视野 + 动作增量样本（${ep.frames.length} 帧）。`;
+      }
     };
-    povRow.append(playerSel, dlPov);
+    povRow.append(povSel, dlPov);
 
-    exportBox.replaceChildren(title, actions, povRow, status);
+    body.append(actions, povRow, status);
+    exportFold.replaceChildren(sum, body);
   }
 
   function buildBatraceSection() {
@@ -393,20 +814,29 @@ export function mountReviewPanel(
   function renderAll(scene: ReplayScene | null) {
     currentScene = scene;
     if (!scene) {
+      currentMatchId = null;
+      chatHistory = [];
       bundle = null;
-      summaryBox.replaceChildren(el("p", "rvp-empty", "载入一场对局后，这里将生成战损走势、关键事件流与 LLM/POV 导出接口。"));
+      summaryBox.replaceChildren(el("p", "rvp-empty", "载入一场对局后，这里将生成战局总览、自接 Token/API 的 AI 复盘与操控助手，以及关键事件流。"));
+      aiBox.replaceChildren();
       chartBox.replaceChildren();
       eventsBox.replaceChildren();
       playersBox.replaceChildren();
-      exportBox.replaceChildren();
+      exportFold.replaceChildren();
       return;
+    }
+    if (scene.match !== currentMatchId) {
+      currentMatchId = scene.match;
+      chatHistory = [];
+      selectedPerspectiveValue = "omniscient";
     }
     bundle = analyzeScene(scene, { specNames });
     renderSummary(bundle);
+    renderAiSection(bundle);
     renderChart(bundle);
     renderEvents(bundle);
     renderPlayers(bundle);
-    renderExport(bundle);
+    renderExportFold(bundle);
   }
 
   buildBatraceSection();
@@ -415,12 +845,6 @@ export function mountReviewPanel(
   return {
     update: renderAll,
     getBundle: () => bundle,
-    createToolkit: () => (currentScene
-      ? new ReplayAgentToolkit(currentScene, terrainAdapter(), {
-        bridge,
-        specNames,
-        catalog: stealthMap.size ? { stealth: stealthMap } : undefined,
-      })
-      : null),
+    createToolkit: makeToolkit,
   };
 }
