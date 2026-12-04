@@ -767,7 +767,7 @@ export class ReplayViewer {
     const proj = this.projectionButton;
     proj.type = "button";
     proj.title = "切换正交 / 透视投影";
-    proj.setAttribute("aria-pressed", String(this.stage.currentProjection === "perspective"));
+    proj.setAttribute("aria-pressed", String(this.stage?.currentProjection === "perspective"));
     proj.onclick = () => this.setProjectionMode(this.stage.currentProjection === "perspective" ? "orthographic" : "perspective");
     const drag = html("button", "rv-qt-touch", "平移");
     drag.type = "button";
