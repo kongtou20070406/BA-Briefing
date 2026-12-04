@@ -27,6 +27,7 @@ import { openVideoExport, type VideoSize } from "./video-export";
 import { addDeathBars } from "./death-timeline";
 import { KillFeed } from "./kill-feed";
 import type { VideoCapture } from "./video-preview";
+import { VisionOverlay, type VisionMode } from "./vision-overlay";
 
 export interface ViewerOptions {
   /** 地图资源目录（pack_maps.py 的输出），末尾斜杠可有可无。 */
@@ -120,6 +121,8 @@ export class ReplayViewer {
   private effects: EffectLayer;
   private zones: ObjectiveLayer;
   private supplies: SupplyLayer;
+  private vision: VisionOverlay;
+  private visionSelect: HTMLSelectElement | null = null;
   private terrain: ReplayTerrain | null = null;
   private map: ReplayMap | null = null;
   private mapIndex: Promise<MapEntry[]> | null = null;
@@ -149,7 +152,7 @@ export class ReplayViewer {
   private layerInputs = new Map<keyof ViewerLayers, HTMLInputElement>();
   private el: {
     scene: HTMLDivElement; labels: HTMLDivElement; hover: HTMLDivElement; kicker: HTMLParagraphElement; title: HTMLDivElement;
-    note: HTMLSpanElement; legend: HTMLDivElement; caption: HTMLCanvasElement;
+    note: HTMLSpanElement; visionHud: HTMLDivElement; legend: HTMLDivElement; caption: HTMLCanvasElement;
     status: HTMLParagraphElement; empty: HTMLDivElement; play: HTMLButtonElement; clock: HTMLTimeElement; end: HTMLSpanElement;
     exportButton: HTMLButtonElement; speed: HTMLButtonElement; pins: HTMLDivElement; seek: HTMLInputElement;
     follow: HTMLDivElement; followName: HTMLElement;
@@ -175,7 +178,9 @@ export class ReplayViewer {
     title.setAttribute("role", "heading");
     title.setAttribute("aria-level", "3");
     const note = html("span");
-    titleBox.append(kicker, title, note);
+    const visionHud = html("div", "rv-vision-hud");
+    visionHud.hidden = true;
+    titleBox.append(kicker, title, note, visionHud);
     const legend = html("div", "rv-legend");
     const follow = html("div", "rv-follow");
     follow.hidden = true;
@@ -229,7 +234,7 @@ export class ReplayViewer {
     this.root.append(scene, transport);
     host.append(this.root);
 
-    this.el = { scene, labels, hover, kicker, title, note, legend, caption, status, empty, play, exportButton, clock: time, end, speed, pins, seek, follow, followName };
+    this.el = { scene, labels, hover, kicker, title, note, visionHud, legend, caption, status, empty, play, exportButton, clock: time, end, speed, pins, seek, follow, followName };
 
     const timelineResize = new ResizeObserver(() => this.buildPins());
     timelineResize.observe(pins);
@@ -243,6 +248,7 @@ export class ReplayViewer {
     this.effects = new EffectLayer(this.stage.scene, this.theme, ratio);
     this.zones = new ObjectiveLayer(this.stage.scene, this.theme);
     this.supplies = new SupplyLayer(this.stage.scene);
+    this.vision = new VisionOverlay(this.stage.scene, this.theme);
 
     this.stage.onFrame = now => this.frame(now);
     this.stage.afterFrame = () => this.updateTransport();
@@ -391,6 +397,7 @@ export class ReplayViewer {
     this.units.selected = this.units.hovered = null;
     this.zones.clear();
     this.supplies.clear();
+    this.setVisionOverlay("off");
     this.buildZoneLabels();
     this.options.emptyText = message;
     this.showEmpty();
@@ -406,6 +413,8 @@ export class ReplayViewer {
     this.el.kicker.textContent = "";
     this.el.title.textContent = "";
     this.el.note.textContent = "";
+    this.el.visionHud.hidden = true;
+    this.el.visionHud.textContent = "";
     this.el.end.textContent = "/ 00:00";
     this.el.seek.max = "0";
     this.el.pins.replaceChildren();
@@ -432,6 +441,7 @@ export class ReplayViewer {
     this.terrain = map?.terrain ?? flatTerrain(this.units.light, this.theme, scene);
     this.terrain.setTheme(this.theme);
     this.stage.scene.add(this.terrain.root);
+    this.vision.setTerrain(this.terrain);
   }
 
   // ---------------------------------------------------------------- 观察者、图层、主题
@@ -482,6 +492,19 @@ export class ReplayViewer {
     const projectionRow = html("label", "rv-option-row", "投影方式");
     projectionRow.append(projection);
     panel.append(projectionRow, percentOption("景深", 0, value => this.stage.setDepthOfField(value)));
+    const visionSelect = html("select");
+    visionSelect.append(
+      new Option("关", "off"),
+      new Option("Alpha", "alpha"),
+      new Option("Bravo", "bravo"),
+      new Option("双方", "both"),
+    );
+    visionSelect.value = this.vision?.currentMode ?? "off";
+    visionSelect.onchange = () => this.setVisionOverlay(visionSelect.value as VisionMode);
+    this.visionSelect = visionSelect;
+    const visionRow = html("label", "rv-option-row", "阵营视野");
+    visionRow.append(visionSelect);
+    panel.append(visionRow);
     panel.append(layerOption("unitLabels", "游戏单位标签"), layerOption("autoHideLabels", "自动隐藏重叠标签"),
       percentOption("标签不透明度", 100, value => this.badges.setOpacity(value)));
 
@@ -597,6 +620,16 @@ export class ReplayViewer {
 
   styleOf(id: number) { return this.styles.get(id); }
 
+  get visionOverlay(): VisionMode { return this.vision.currentMode; }
+
+  setVisionOverlay(mode: VisionMode) {
+    this.vision.setMode(mode);
+    if (this.visionSelect) this.visionSelect.value = mode;
+    this.syncVisionHud();
+    this.stage.invalidate();
+    this.onChange?.();
+  }
+
   private applyTheme() {
     const base = this.options.theme ?? briefingTheme;
     const palette = this.options.palette;
@@ -609,6 +642,7 @@ export class ReplayViewer {
     this.projectiles.setTheme(theme);
     this.effects.setTheme(theme);
     this.zones.setTheme(theme);
+    this.vision.setTheme(theme);
     this.terrain?.setTheme(theme);
     this.root.style.setProperty("--rv-bg", theme.background);
     this.updateFollowReadout();
@@ -926,12 +960,39 @@ export class ReplayViewer {
     this.projectiles.begin(wpp);
     this.effects.begin(wpp);
     this.terrain?.frame(wpp);
+    if (this.match && this.terrain) {
+      this.vision.update(this.match.scene, this.terrain, time, this.units.selected, this.units.hovered, wpp);
+    }
+    this.syncVisionHud();
     this.supplies.draw(time, this.layers.supplies, this.effects);
-    this.match?.draw(time, wpp, this.theme, this.layers);
+    const hidden = this.vision.currentMode === "alpha" || this.vision.currentMode === "bravo"
+      ? this.vision.hiddenUnits
+      : undefined;
+    this.match?.draw(time, wpp, this.theme, this.layers, hidden);
     this.units.end();
     this.trails.end();
     this.projectiles.end();
     this.effects.end();
+  }
+
+  private lastVisionHudText = "";
+  private syncVisionHud() {
+    const mode = this.vision.currentMode;
+    const hud = this.el.visionHud;
+    if (mode === "off" || !this.match) {
+      hud.hidden = true;
+      this.lastVisionHudText = "";
+      return;
+    }
+    const s = this.vision.summary;
+    const text = mode === "both"
+      ? "双方对照 · 青蓝 Alpha / 暖橙 Bravo 独立雷达 · 暖白互见"
+      : `${mode === "alpha" ? "Alpha" : "Bravo"} 视野 · 点亮 ${s.spotted + s.firingExposed}/${s.totalEnemies}${s.firingExposed ? `（开火 ${s.firingExposed}）` : ""} · 斜纹掩体 / 虚线雷达`;
+    if (text !== this.lastVisionHudText) {
+      this.lastVisionHudText = text;
+      hud.textContent = text;
+    }
+    hud.hidden = false;
   }
 
   private openExport() {
@@ -1059,7 +1120,7 @@ export class ReplayViewer {
   /** 固定读数（地图名、机位、图例、字幕）占住的区域：地图标签落在这里时收起，不压在读数上。 */
   private reservedRects() {
     const host = this.el.labels.getBoundingClientRect();
-    return [".rv-title", ".rv-menu", ".rv-team-controls", ".rv-follow:not([hidden])", ".rv-caption:not([hidden])"].flatMap(sel => {
+    return [".rv-title", ".rv-vision-hud:not([hidden])", ".rv-menu", ".rv-team-controls", ".rv-follow:not([hidden])", ".rv-caption:not([hidden])"].flatMap(sel => {
       const node = this.root.querySelector(sel);
       if (!node) return [];
       const r = node.getBoundingClientRect();
@@ -1071,8 +1132,11 @@ export class ReplayViewer {
   private labelFrame(time: number, animationTime: number) {
     const scene = this.match?.scene;
     if (!scene || !this.layers.unitLabels) return null;
+    const spotting = this.vision.currentMode === "alpha" || this.vision.currentMode === "bravo"
+      ? this.vision.spotting
+      : undefined;
     return { stage: this.stage, units: this.units, supplies: this.supplies, scene,
-      time, animationTime, styles: this.styles };
+      time, animationTime, styles: this.styles, spotting };
   }
 
   private placeLabels(animationTime: number) {
@@ -1187,6 +1251,7 @@ export class ReplayViewer {
     for (const d of this.disposers) d();
     this.stage.onFrame = this.stage.afterFrame = null;
     this.terrain?.dispose();
+    this.vision.dispose();
     this.zones.clear();
     this.supplies.dispose();
     this.stage.scene.traverse(o => {

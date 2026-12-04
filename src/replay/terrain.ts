@@ -38,11 +38,15 @@ export interface ReplayTerrain {
   root: Group;
   bounds: Bounds;
   height(x: number, z: number): number;
+  rawHeight?(x: number, z: number): number;
+  liftY?(x: number, rawY: number, z: number): number;
   buildings: number;
   triangles: number;
   /** 点落在某栋建筑的占地内、并且高出地面（驻守的步兵被放在楼层上）时返回建筑编号，否则 −1。 */
   buildingAt(x: number, y: number, z: number): number;
   building(id: number): BuildingFootprint | undefined;
+  /** 全部实体建筑与大型遮挡地物（含不可驻守机库、工业设施），用于通视 LOS 遮蔽。 */
+  readonly occluders: readonly BuildingFootprint[];
   /** 本帧有人驻守的建筑及驻守方颜色；与上一帧相同时不改缓冲。 */
   setGarrisons(garrisons: Map<number, Color>): void;
   /** 每帧调用：描边按屏幕像素换算。 */
@@ -138,6 +142,7 @@ interface Batch {
 /** 建筑实例、占地索引和驻守高亮。 */
 class BuildingSet {
   readonly footprints: BuildingFootprint[] = [];
+  readonly occluders: BuildingFootprint[] = [];
   private refs: { batch: number; index: number }[] = [];
   private grid = new Map<number, number[]>();
   private batches: Batch[] = [];
@@ -168,7 +173,6 @@ class BuildingSet {
     const center = new Vector3(), low = new Vector3(), high = new Vector3();
     matrices.forEach((m, index) => {
       mesh.setMatrixAt(index, m);
-      if (!enterable) return;
       const e = m.elements;
       const sx = Math.hypot(e[0], e[1], e[2]), sz = Math.hypot(e[8], e[9], e[10]);
       const cx = (box.min.x + box.max.x) / 2, cz = (box.min.z + box.max.z) / 2;
@@ -176,11 +180,14 @@ class BuildingSet {
       low.set(cx, box.min.y, cz).applyMatrix4(m);
       high.set(cx, box.max.y, cz).applyMatrix4(m);
       const ul = Math.hypot(e[0], e[2]) || 1, vl = Math.hypot(e[8], e[10]) || 1;
-      const id = this.footprints.length;
-      this.footprints.push({
+      const fp: BuildingFootprint = {
         x: center.x, z: center.z, ux: e[0] / ul, uz: e[2] / ul, vx: e[8] / vl, vz: e[10] / vl,
         hx: (box.max.x - box.min.x) / 2 * sx, hz: (box.max.z - box.min.z) / 2 * sz, base: low.y, top: high.y,
-      });
+      };
+      if (high.y - low.y >= 2.5 && fp.hx >= 2 && fp.hz >= 2) this.occluders.push(fp);
+      if (!enterable) return;
+      const id = this.footprints.length;
+      this.footprints.push(fp);
       this.refs.push({ batch, index });
       const networkId = networkBuildingId(m);
       this.networkIds.set(networkId, this.networkIds.has(networkId) ? -1 : id);
@@ -338,6 +345,7 @@ function finishTerrain(
     },
     buildingAt: (x, y, z) => set.at(x, y, z),
     building: id => set.footprints[id],
+    occluders: set.occluders,
     setGarrisons: g => set.set(g),
     frame: wpp => set.frame(wpp, current.garrison.outlinePx),
     get cover() { return cover; },

@@ -4,6 +4,7 @@ import { supplyLabelAt, type ReplayScene, type SceneSupply, type SceneUnit } fro
 import type { SupplyLayer } from "./supplies";
 import type { UnitLayer } from "./unit-layer";
 import type { PlayerStyle } from "./theme";
+import type { UnitVisibility } from "../analysis/visibility";
 import { statusAt, stressNames } from "./unit-status";
 import atlasUrl from "./unit-label-assets/units.webp";
 import atlasIndex from "./unit-label-assets/units.json";
@@ -31,10 +32,14 @@ export interface LabelRect { left: number; top: number; right: number; bottom: n
 interface Badge extends LabelRect {
   entity: SceneUnit | SceneSupply; x: number; y: number; selected: boolean; scale: number;
   supplyTitle?: { text: string; x: number; y: number };
+  visState?: UnitVisibility["state"];
+  visDistance?: number | null;
+  spotterName?: string;
 }
 interface LabelFrame {
   stage: ReplayStage; units: UnitLayer; supplies: SupplyLayer; scene: ReplayScene;
   time: number; animationTime: number; styles: Map<number, PlayerStyle>;
+  spotting?: ReadonlyMap<number, UnitVisibility>;
 }
 
 function intersects(a: LabelRect, b: LabelRect) {
@@ -132,7 +137,7 @@ export class UnitLabels {
   }
 
   private render(ctx: CanvasRenderingContext2D, frame: LabelFrame, reserved: LabelRect[]) {
-    const { stage, units, supplies, scene, time, animationTime, styles } = frame;
+    const { stage, units, supplies, scene, time, animationTime, styles, spotting } = frame;
     this.load();
     const dpr = stage.pixelRatio.value;
     const w = Math.round(stage.width * dpr), h = Math.round(stage.height * dpr);
@@ -156,7 +161,12 @@ export class UnitLabels {
       const x = Math.round(p.x), y = Math.round(p.y) - 8;
       const selected = unit.id === units.selected;
       const half = labelScale * Math.max(selected ? 48 : 30, Math.min(75, ctx.measureText(unit.name).width / 2 + 3));
-      const badge = { entity: unit, selected, x, y, scale: labelScale, left: x - half, right: x + half, top: y - labelScale * (selected ? 73 : 58), bottom: y };
+      const vis = spotting?.get(unit.id);
+      const spotterName = vis?.spotterId != null ? scene.byId.get(vis.spotterId)?.name : undefined;
+      const badge: Badge = {
+        entity: unit, selected, x, y, scale: labelScale, left: x - half, right: x + half, top: y - labelScale * (selected ? 73 : 58), bottom: y,
+        visState: vis?.state, visDistance: vis?.distance ?? null, spotterName,
+      };
       if (fits(badge)) candidates.push(badge);
     }
     for (const { data, anchor } of supplies.visibleEntries()) {
@@ -185,7 +195,7 @@ export class UnitLabels {
       }
       candidates.push(badge);
     }
-    const priority = (b: Badge) => b.selected ? 2 : b.entity.id === units.hovered ? 1 : 0;
+    const priority = (b: Badge) => b.selected ? 3 : b.entity.id === units.hovered ? 2 : b.visState === "hidden" ? 0 : 1;
     candidates.sort((a, b) => priority(b) - priority(a) || a.entity.id - b.entity.id);
     const shown: Badge[] = [];
     let pulsing = false;
@@ -203,9 +213,13 @@ export class UnitLabels {
   }
 
   private paint(ctx: CanvasRenderingContext2D, badge: Badge, time: number, animationTime: number, styles: Map<number, PlayerStyle>) {
-    const { entity, selected, x, y, scale } = badge;
-    const color = "player" in entity ? styles.get(entity.player)?.color ?? "#ddd" : selected ? "#fff" : "#bcc6ce";
+    const { entity, selected, x, y, scale, visState, visDistance, spotterName } = badge;
+    const isHidden = visState === "hidden";
+    const ghosted = isHidden && !selected;
+    const baseColor = "player" in entity ? styles.get(entity.player)?.color ?? "#ddd" : selected ? "#fff" : "#bcc6ce";
+    const color = ghosted ? "#475569" : baseColor;
     ctx.save();
+    if (ghosted) ctx.globalAlpha *= 0.24;
     ctx.translate(x, y);
     ctx.scale(scale, scale);
     const draw = (name: string, x: number, y: number, w: number, h: number, tint?: string) => {
@@ -214,10 +228,19 @@ export class UnitLabels {
     };
     // 滑条在合成整层时生效，底板与前景始终保持相同的比例。
     ctx.save();
-    ctx.globalAlpha = backgroundOpacity / foregroundOpacity;
+    ctx.globalAlpha *= backgroundOpacity / foregroundOpacity;
     draw("Label_BG", -28, -44, 56, 44);
     ctx.restore();
-    draw("Label_Border", -28, -44, 56, 44, color);
+    if (ghosted) {
+      ctx.save();
+      ctx.strokeStyle = "#64748b";
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(-26, -42, 52, 40);
+      ctx.restore();
+    } else {
+      draw("Label_Border", -28, -44, 56, 44, color);
+    }
     const title = (label: string, at: number, tint: string) => {
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
@@ -241,18 +264,21 @@ export class UnitLabels {
     const unit = entity;
     const state = statusAt(unit.status, unit.foot, time);
     const level = state.stressLevel;
-    if (level) {
+    if (level && !ghosted) {
       ctx.save();
       const phase = (animationTime - unit.born) * 2 * Math.PI / pulsePeriod;
-      ctx.globalAlpha = 0.55 + 0.45 * Math.cos(phase);
+      ctx.globalAlpha *= 0.55 + 0.45 * Math.cos(phase);
       draw("Label_StressGlow", -27, -38, 54, 24, stressColors[level]);
       ctx.restore();
     }
     const atlas = this.art.get("units"), index = iconIndex(unit);
     if (atlas && index >= 0) {
+      ctx.save();
+      if (ghosted) ctx.globalAlpha *= 0.58;
       ctx.drawImage(atlas, index % 16 * 104, Math.floor(index / 16) * 54, 104, 54, -23.5, -37.5, 47, 24);
+      ctx.restore();
     }
-    if (state.health != null && state.maxHealth) {
+    if (state.health != null && state.maxHealth && !ghosted) {
       draw("Label_HP_Bg", -25, -43, 50, 4);
       const ratio = Math.min(1, Math.max(0, state.health / state.maxHealth));
       ctx.save();
@@ -270,11 +296,31 @@ export class UnitLabels {
         if (tint) draw(name, [-29, -18, 6, 17][i], i === 0 || i === 3 ? -18 : -13, 12, 12, tint);
       });
     }
-    title(unit.name, -44, "#fff");
+    // 单阵营视野模式下，已点亮敌军左下角标高对比亮青/琥珀点（带暗底环），未点亮敌军则灰框虚线幽灵化
+    if (visState === "spotted" || visState === "firing_exposed") {
+      ctx.save();
+      ctx.fillStyle = "rgba(7, 13, 20, 0.92)";
+      ctx.beginPath();
+      ctx.arc(-21, -7, 4.8, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.fillStyle = visState === "firing_exposed" ? "#ffb03b" : "#38f3ff";
+      ctx.beginPath();
+      ctx.arc(-21, -7, 3.2, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.restore();
+    }
+    title(unit.name, -44, isHidden ? "#94a3b8" : "#fff");
     if (selected) {
       const hp = state.health == null ? "血量未知" : `${Math.round(state.health * 10) / 10}/${state.maxHealth ?? "?"} HP`;
       const stress = level !== null ? ` · ${stressNames[level]}` : state.stressImmune ? " · 不受压制" : "";
-      title(hp + stress, -58, level ? stressColors[level] : "#dce8ec");
+      const spotTag = visState === "hidden"
+        ? " · 未点亮(迷雾)"
+        : visState === "firing_exposed"
+          ? ` · 开火暴露${visDistance ? ` ${visDistance}m` : ""}`
+          : visState === "spotted"
+            ? ` · 已点亮${spotterName ? `(${spotterName}` : "("}${visDistance ? ` ${visDistance}m)` : ")"}`
+            : "";
+      title(hp + stress + spotTag, -58, visState === "hidden" ? "#94a3b8" : level ? stressColors[level] : "#dce8ec");
     }
     ctx.restore();
     return !!level;

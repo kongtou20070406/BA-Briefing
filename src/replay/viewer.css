@@ -172,6 +172,27 @@
   white-space: nowrap;
 }
 .rv-zone-label[hidden] { display: none; }
+.rv-vision-hud {
+  display: block;
+  width: fit-content;
+  margin-top: 7px;
+  max-width: min(440px, calc(100vw - 320px));
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid rgb(120 198 255 / 0.28);
+  background: rgb(8 14 22 / 0.84);
+  backdrop-filter: blur(6px);
+  color: #cfe6f8;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.rv-vision-hud[hidden] { display: none; }
 .rv-unit-label {
   position: absolute;
   left: 0;

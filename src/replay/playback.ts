@@ -99,7 +99,7 @@ export class MatchPlayback {
     return `${this.styles.get(u.player)?.label ?? ""} ${u.name}`.trim();
   }
 
-  draw(t: number, worldPerPixel: number, theme: ReplayTheme, opts: MatchOptions) {
+  draw(t: number, worldPerPixel: number, theme: ReplayTheme, opts: MatchOptions, hiddenUnits?: ReadonlySet<number>) {
     const { units, terrain, effects, zones } = this.layers;
     terrain.sampleBuildings(t);
     const wpp = worldPerPixel;
@@ -151,7 +151,12 @@ export class MatchPlayback {
         cover = Math.min(1, terrain.cover.forest(raw.x, raw.z) * 1.6);
         if (cover > 0) this.counts.covered++;
       }
-      const size = units.add({ id: u.id, kind, position: pos, ground, yaw: heading(u.track, t), color, cover, air, scale: selected ? 1.25 : 1 });
+      const fogHidden = hiddenUnits?.has(u.id) ?? false;
+      const size = units.add({
+        id: u.id, kind, position: pos, ground, yaw: heading(u.track, t), color, cover, air,
+        scale: selected ? 1.25 : 1,
+        fade: fogHidden ? 0.22 : 1,
+      });
       if (opts.trails) {
         trailUnit = u;
         trailFloor = Math.max(u.born, lastBreak(u, t));
@@ -159,7 +164,8 @@ export class MatchPlayback {
         trailTerrain = terrain;
         const seconds = u.model === "jet" || u.model === "bomber" ? theme.trail.jetSeconds : air ? theme.trail.airSeconds : theme.trail.groundSeconds;
         const width = theme.trail.glowPx * wpp * (selected ? 1.45 : 1);
-        appendTrail(this.layers.trails, unitAt, t, seconds, color, width, theme.trail.gain * (1 - 0.35 * cover), 12, air ? 0 : 1.5 + 2 * wpp, size * theme.trail.head);
+        const trailGain = theme.trail.gain * (1 - 0.35 * cover) * (fogHidden ? 0.16 : 1);
+        appendTrail(this.layers.trails, unitAt, t, seconds, color, width, trailGain, 12, air ? 0 : 1.5 + 2 * wpp, size * theme.trail.head);
       }
     }
     terrain.setGarrisons(opts.garrison ? this.garrisons : this.noGarrisons);
