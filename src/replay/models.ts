@@ -60,7 +60,7 @@ export const modelSpecs: Record<ModelKind, ModelSpec> = {
   mortar: { kind: "mortar", label: "迫击炮", cue: "方箱车体中部竖起一根粗短的亮色炮管，仰角约 60°", parts: ["车体", "炮座", "粗短炮管"], airborne: false, screenPx: 22, minWorld: 7 },
   shorad: { kind: "shorad", label: "近程防空", cue: "炮塔两侧各有一只上扬的亮色发射箱，顶部有雷达板和光学瞄具", parts: ["车体与首上装甲", "炮塔与横轴", "发射箱 ×2", "雷达板", "光学瞄具"], airborne: false, screenPx: 23, minWorld: 8 },
   attackHeli: { kind: "attackHeli", label: "武装直升机", cue: "窄长机身伸出一对短翼，翼下挂两只亮色武器吊舱", parts: ["窄机身", "尾梁与尾翼", "交叉旋翼", "短翼", "武器吊舱 ×2"], airborne: true, screenPx: 27, minWorld: 16 },
-  heavyTransportHeli: { kind: "heavyTransportHeli", label: "重型运输直升机", cue: "长方形货舱上方，机首和机尾各有一副交叉旋翼", parts: ["重型货舱", "前后桨塔", "前旋翼", "后旋翼"], airborne: true, screenPx: 33, minWorld: 25 },
+  heavyTransportHeli: { kind: "heavyTransportHeli", label: "重型直升机", cue: "长方形货舱上方，机首和机尾各有一副交叉旋翼", parts: ["重型货舱", "前后桨塔", "前旋翼", "后旋翼"], airborne: true, screenPx: 33, minWorld: 25 },
   attackJet: { kind: "attackJet", label: "攻击机", cue: "宽厚的梯形机翼下挂亮色武器，平尾两端各有一片垂尾", parts: ["机身", "梯形机翼", "翼下挂架", "平尾", "双垂尾"], airborne: true, screenPx: 30, minWorld: 18 },
   transportPlane: { kind: "transportPlane", label: "运输机", cue: "宽大的货舱、高翼下四个亮色发动机和高 T 形尾翼", parts: ["货舱机身", "上单翼", "发动机 ×4", "垂尾", "高置平尾"], airborne: true, screenPx: 36, minWorld: 40 },
   bomber: { kind: "bomber", label: "轰炸机", cue: "长机身配大展弦比后掠翼，翼下四个亮色发动机短舱", parts: ["机身", "后掠翼", "发动机短舱 ×4", "垂尾"], airborne: true, screenPx: 36, minWorld: 40 },

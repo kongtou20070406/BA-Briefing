@@ -176,7 +176,7 @@ export class UnitLabels {
       const selected = unit.id === units.selected;
       const hovered = unit.id === units.hovered;
       const scale = selected ? maxScale : Math.min(maxScale, Math.max(0.5 * viewFactor, 1.9 * viewFactor / Math.max(stage.worldPerPixel, 1)));
-      const halfW = scale * (selected ? 75 : Math.max(30, Math.min(75, ctx.measureText(unit.name).width / 2 + 3)));
+      const halfW = scale * (selected ? 76 : Math.max(36, Math.min(82, ctx.measureText(unit.name + " ×9").width / 2 + 6)));
       const height = scale * (selected ? 73 : 58);
       candidates.push({
         id: unit.id,
@@ -189,7 +189,7 @@ export class UnitLabels {
         anchorY: y,
         halfW,
         height,
-        insetX: 3 * scale,
+        insetX: 0,
       });
     }
     for (const { data, anchor } of supplies.visibleEntries()) {

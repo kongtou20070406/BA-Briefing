@@ -244,8 +244,8 @@ main:has(.rv-trail-mode) > .panel { display: none; }
 
 /* ---------------------------------------------------------------- 战术复盘面板 */
 
-.rvp { display: flex; flex-direction: column; gap: 14px; }
-.rvp-block { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.rvp { display: flex; flex-direction: column; gap: 11px; }
+.rvp-block { display: flex; flex-direction: column; gap: 7px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .rvp-block:last-of-type { border-bottom: 0; padding-bottom: 0; }
 .rvp-head, .rvp-section-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .rvp-head h3, .rvp-section-title h3 { font-size: 12px; font-weight: 600; color: var(--fg); letter-spacing: 0.4px; }
@@ -300,30 +300,30 @@ main:has(.rv-trail-mode) > .panel { display: none; }
 .rvp-ai-cfg {
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 7px 9px;
+  padding: 6px 8px;
   background: var(--bg);
 }
-.rvp-ai-cfg-body { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
+.rvp-ai-cfg-body { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
 .rvp-ai-presets, .rvp-ai-prompts { display: flex; flex-wrap: wrap; gap: 4px; }
-.rvp-ai-field { display: grid; gap: 3px; font-size: 11px; color: var(--soft); }
+.rvp-ai-field { display: grid; gap: 2px; font-size: 11px; color: var(--soft); }
 .rvp-ai-field input {
   width: 100%; min-width: 0; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 4px; padding: 5px 8px; font-size: 12px; color: var(--fg);
+  border-radius: 4px; padding: 4px 7px; font-size: 12px; color: var(--fg);
 }
 .rvp-key-wrap { display: flex; gap: 4px; align-items: center; }
 .rvp-key-wrap input { flex: 1; min-width: 0; }
 .rvp-ai-cfg-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.rvp-ai-bar { display: flex; flex-direction: column; gap: 6px; }
+.rvp-ai-bar { display: flex; flex-direction: column; gap: 5px; }
 .rvp-ai-bar select {
   width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--border);
-  border-radius: 4px; padding: 6px 8px; font-size: 12px;
+  border-radius: 4px; padding: 5px 7px; font-size: 12px;
 }
 .rvp-ai-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--soft); cursor: pointer; }
 .rvp-ai-toggle input { accent-color: var(--accent); margin: 0; }
 .rvp-ai-chat {
-  display: flex; flex-direction: column; gap: 8px;
-  max-height: 260px; overflow: auto; overscroll-behavior: contain;
-  padding: 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 7px;
+  max-height: 220px; overflow: auto; overscroll-behavior: contain;
+  padding: 7px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border);
 }
 .rvp-msg { padding: 7px 9px; border-radius: 6px; font-size: 12px; line-height: 1.55; word-break: break-word; }
 .rvp-msg.role-user { align-self: flex-end; max-width: 90%; background: rgb(76 194 255 / 0.16); border: 1px solid rgb(76 194 255 / 0.32); color: var(--fg); }
@@ -349,9 +349,9 @@ main:has(.rv-trail-mode) > .panel { display: none; }
 .rvp-ai-err { color: var(--danger); font-size: 12px; }
 .rvp-ai-form { display: flex; flex-direction: column; gap: 6px; }
 .rvp-ai-form textarea {
-  width: 100%; resize: vertical; min-height: 48px; max-height: 120px;
-  padding: 7px 9px; border-radius: 5px; border: 1px solid var(--border);
-  background: var(--bg); color: var(--fg); font: inherit; font-size: 12px; line-height: 1.45;
+  width: 100%; resize: vertical; min-height: 40px; max-height: 110px;
+  padding: 6px 8px; border-radius: 5px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--fg); font: inherit; font-size: 12px; line-height: 1.4;
 }
 .rvp-ai-form textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .rvp-ai-form-actions { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
