@@ -60,7 +60,7 @@ export function openVideoExport(options: ExportOptions) {
     <fieldset class="rv-video-preview" aria-label="视频预览">
       <canvas aria-label="视频预览画面"></canvas>
       <div class="rv-preview-transport">
-        <button type="button" aria-label="播放预览">▶</button>
+        <button type="button" aria-label="播放预览"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.8a.65.65 0 0 1 .98-.56l8.2 5.2a.65.65 0 0 1 0 1.12l-8.2 5.2a.65.65 0 0 1-.98-.56V2.8Z"/></svg></button>
         <input type="range" step="any" aria-label="预览进度">
         <time></time>
       </div>

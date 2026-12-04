@@ -1,8 +1,9 @@
-// 规则驱动的战争迷雾 / 通视（LOS）估计器（v0，待后续对照真实游戏点亮录像校准）。
-// 结合地形高度网格、3m 林地掩体、单位光学/隐蔽先验及开火暴露规则，估算某一方在 t 时刻可见的敌方单位。
+// 规则驱动的战争迷雾 / 通视（LOS）估计器（已对齐本地《Broken Arrow》实时 FowOfWarConfig 与 1 wu = 2 UI m 比例）。
+// 结合地形高度网格、实体建筑屋顶、3m 林地（15 wu 树冠层 + -15/0.75 二次累积光学消耗）、单兵种三档光学/隐蔽表与开火暴露规则。
 
 import { lowerBound, sampleTrack, unitPhase, type ReplayScene, type SceneUnit } from "../replay/scene";
 import type { ModelKind } from "../replay/models";
+import { FOW_CONFIG, unitSpecById, worldUnitsFromMeters } from "../import/unit-specs";
 import type { TeamSide } from "./schema";
 
 export interface VisibilityTerrain {
@@ -16,10 +17,18 @@ export interface VisibilityTerrain {
 }
 
 export interface UnitOpticsSpec {
-  /** 对地基础视距（米，针对隐蔽度 1.0 的目标） */
+  /** 对地基础视距（世界单位 wu；1 wu = 2 UI m） */
   ground: number;
-  /** 对空基础视距（米） */
+  /** 对低空基础视距（直升机/低飞战机，wu） */
+  lowAlt?: number;
+  /** 对高空基础视距（高空战机/无人机，wu） */
+  highAlt?: number;
+  /** 对空兜底视距（wu，兼容旧调用） */
   air: number;
+  /** 防空雷达对低空探测距离（wu） */
+  radarLowAlt?: number;
+  /** 防空雷达对高空探测距离（wu） */
+  radarHighAlt?: number;
 }
 
 export interface VisibilityCatalog {
@@ -45,47 +54,47 @@ export interface VisibilityRules {
 
 export const DEFAULT_VISIBILITY_RULES: VisibilityRules = {
   firingExposureSec: 6,
-  firingStealthFactor: 0.45,
-  forestStealthBonus: 1.75,
-  buildingStealthBonus: 1.85,
-  forestLosBlockMeters: 160,
-  losStepMeters: 45,
+  firingStealthFactor: 0.42,
+  // 与本地 FowOfWarConfig 实测一致：林地 Cover=2.0、建筑 Cover=2.0
+  forestStealthBonus: FOW_CONFIG.forest.cover,
+  buildingStealthBonus: FOW_CONFIG.building.cover,
+  forestLosBlockMeters: 78,
+  losStepMeters: 22,
 };
 
-/** 按模型类别给出的默认光学与隐蔽先验（无精确单位表时兜底，后续可逐型号校准）。 */
+/** 按模型类别给出的默认三档光学先验（单位：世界坐标 wu = UI 显示米 / 2，无单兵种记录时兜底）。 */
 const DEFAULT_OPTICS: Record<string, UnitOpticsSpec> = {
-  sniperTeam: { ground: 2400, air: 2800 },
-  reconFoot: { ground: 2200, air: 2800 },
-  specOps: { ground: 1950, air: 2600 },
-  recon: { ground: 2250, air: 3000 },
-  reconIfv: { ground: 2100, air: 2800 },
-  reconTank: { ground: 1950, air: 2600 },
-  drone: { ground: 3000, air: 4000 },
-  rotorDrone: { ground: 2200, air: 2800 },
-  airDefense: { ground: 1350, air: 5500 },
-  shorad: { ground: 1450, air: 4200 },
-  // 战斗机/轰炸机主攻对空高空探测，对地隐蔽目标的真实光学搜索能力远低于专用侦察无人机
-  jet: { ground: 1350, air: 6500 },
-  attackJet: { ground: 1650, air: 4500 },
-  bomber: { ground: 1200, air: 4500 },
-  transportPlane: { ground: 1100, air: 3000 },
-  helicopter: { ground: 1550, air: 2800 },
-  attackHeli: { ground: 1850, air: 3200 },
-  heavyTransportHeli: { ground: 1400, air: 2600 },
-  infantry: { ground: 1250, air: 2200 },
-  assaultInfantry: { ground: 1300, air: 2200 },
-  manpadsTeam: { ground: 1450, air: 4000 },
-  atgmTeam: { ground: 1550, air: 2200 },
-  tank: { ground: 1450, air: 2200 },
-  ifv: { ground: 1550, air: 2400 },
-  atgmCarrier: { ground: 1600, air: 2200 },
-  artillery: { ground: 1050, air: 1800 },
-  mlrs: { ground: 1050, air: 1800 },
-  mortar: { ground: 1050, air: 1800 },
-  tacticalMissile: { ground: 1000, air: 1800 },
-  transport: { ground: 1100, air: 1800 },
-  supply: { ground: 950, air: 1600 },
-  other: { ground: 1100, air: 1800 },
+  sniperTeam: { ground: 1200, lowAlt: 1200, highAlt: 1200, air: 1200 },
+  reconFoot: { ground: 1100, lowAlt: 1200, highAlt: 1200, air: 1200 },
+  specOps: { ground: 950, lowAlt: 1100, highAlt: 1100, air: 1100 },
+  recon: { ground: 1100, lowAlt: 1200, highAlt: 1200, air: 1200 },
+  reconIfv: { ground: 1050, lowAlt: 1150, highAlt: 1150, air: 1150 },
+  reconTank: { ground: 1000, lowAlt: 1100, highAlt: 1100, air: 1100 },
+  drone: { ground: 1500, lowAlt: 1500, highAlt: 1500, air: 1500 },
+  rotorDrone: { ground: 1100, lowAlt: 1100, highAlt: 1100, air: 1100 },
+  airDefense: { ground: 700, lowAlt: 1600, highAlt: 2250, air: 2250, radarLowAlt: 2100, radarHighAlt: 4000 },
+  shorad: { ground: 800, lowAlt: 1400, highAlt: 1600, air: 1600, radarLowAlt: 1850, radarHighAlt: 2600 },
+  jet: { ground: 700, lowAlt: 1650, highAlt: 3600, air: 3600 },
+  attackJet: { ground: 800, lowAlt: 1400, highAlt: 2500, air: 2500 },
+  bomber: { ground: 650, lowAlt: 1300, highAlt: 2400, air: 2400 },
+  transportPlane: { ground: 600, lowAlt: 1200, highAlt: 2200, air: 2200 },
+  helicopter: { ground: 700, lowAlt: 1000, highAlt: 1000, air: 1000 },
+  attackHeli: { ground: 950, lowAlt: 1300, highAlt: 1300, air: 1300 },
+  heavyTransportHeli: { ground: 700, lowAlt: 1000, highAlt: 1000, air: 1000 },
+  infantry: { ground: 600, lowAlt: 900, highAlt: 900, air: 900 },
+  assaultInfantry: { ground: 650, lowAlt: 900, highAlt: 900, air: 900 },
+  manpadsTeam: { ground: 700, lowAlt: 1500, highAlt: 1600, air: 1600 },
+  atgmTeam: { ground: 800, lowAlt: 1000, highAlt: 1000, air: 1000 },
+  tank: { ground: 750, lowAlt: 950, highAlt: 950, air: 950 },
+  ifv: { ground: 800, lowAlt: 1000, highAlt: 1000, air: 1000 },
+  atgmCarrier: { ground: 800, lowAlt: 1000, highAlt: 1000, air: 1000 },
+  artillery: { ground: 600, lowAlt: 800, highAlt: 800, air: 800 },
+  mlrs: { ground: 600, lowAlt: 800, highAlt: 800, air: 800 },
+  mortar: { ground: 600, lowAlt: 800, highAlt: 800, air: 800 },
+  tacticalMissile: { ground: 550, lowAlt: 800, highAlt: 800, air: 800 },
+  transport: { ground: 600, lowAlt: 800, highAlt: 800, air: 800 },
+  supply: { ground: 550, lowAlt: 800, highAlt: 800, air: 800 },
+  other: { ground: 600, lowAlt: 850, highAlt: 850, air: 850 },
 };
 
 const DEFAULT_STEALTH: Record<string, number> = {
@@ -134,29 +143,72 @@ export interface UnitVisibility {
 }
 
 function opticsOf(u: SceneUnit, catalog?: VisibilityCatalog): UnitOpticsSpec {
-  return catalog?.optics?.get(u.unit) ?? DEFAULT_OPTICS[u.model as ModelKind] ?? DEFAULT_OPTICS.other;
+  const fromCatalog = catalog?.optics?.get(u.unit);
+  if (fromCatalog) return fromCatalog;
+  const spec = unitSpecById(u.unit);
+  if (spec) {
+    const lowAlt = worldUnitsFromMeters(spec.opticsLowAlt);
+    const highAlt = worldUnitsFromMeters(spec.opticsHighAlt);
+    return {
+      ground: worldUnitsFromMeters(spec.opticsGround),
+      lowAlt,
+      highAlt,
+      air: Math.max(lowAlt, highAlt),
+      radarLowAlt: spec.radarLowAlt > 0 ? worldUnitsFromMeters(spec.radarLowAlt) : 0,
+      radarHighAlt: spec.radarHighAlt > 0 ? worldUnitsFromMeters(spec.radarHighAlt) : 0,
+    };
+  }
+  return DEFAULT_OPTICS[u.model as ModelKind] ?? DEFAULT_OPTICS.other;
 }
 
 function stealthOf(u: SceneUnit, catalog?: VisibilityCatalog): number {
   const fromCatalog = catalog?.stealth?.get(u.unit);
   if (fromCatalog !== undefined && fromCatalog > 0) return fromCatalog;
+  const spec = unitSpecById(u.unit);
+  if (spec && spec.stealth > 0) return spec.stealth;
   return DEFAULT_STEALTH[u.model as ModelKind] ?? 1.0;
 }
 
-/** 检查两点之间的地形、建筑与林地通视（空中观察者或空中目标不受地表林带横向深度阻挡，但仍受地形山脊与高楼遮蔽）。 */
+/**
+ * 闭式积分《Broken Arrow》FowOfWarConfig 森林单步光学消耗：
+ * 游戏按 1 wu 步进累加 `max(1, k * multiplay + opacity)`；用精确原函数避免粗步长右端点过估。
+ */
+export function forestOpticalIntegral(depthWu: number): number {
+  if (depthWu <= 0) return 0;
+  const m = FOW_CONFIG.forest.multiplay;
+  const c = FOW_CONFIG.forest.opacity;
+  if (m <= 0) return depthWu * Math.max(1, c);
+  const x0 = Math.max(0, (1 - c) / m); // 实时配置: (1 - (-15)) / 0.75 = 21.333 wu
+  if (depthWu <= x0) return depthWu;
+  const over = depthWu - x0;
+  return depthWu + 0.5 * m * over * over;
+}
+
+/**
+ * 复现《Broken Arrow》FogOfWarFilter.FilterCore 真实 3D 射线通视判定：
+ * - 沿观察者 3D 眼点到目标 3D 坐标逐段步进，建筑屋顶/山脊高于射线即硬截断；
+ * - 仅当射线离地净空 `rayY - ground <= 15 wu`（FowOfWarConfig.forest.heightWu）且距离超出 45 wu 时累加森林光学消耗：
+ *   用精确闭式积分 `forestOpticalIntegral` 对齐游戏 1 wu 步进（前 ~21 wu 林缘近似透明，深林按二次方迅速耗尽视距）；
+ * - 低飞直升机射线平贴树冠会触发林地消耗并受建筑遮挡，高飞直升机/无人机大俯角越过中途林地，仅在末段穿树冠。
+ */
 export function hasLineOfSight(
   terrain: VisibilityTerrain,
   ax: number, ay: number, az: number,
   bx: number, by: number, bz: number,
   airbornePair: boolean,
   rules: VisibilityRules = DEFAULT_VISIBILITY_RULES,
+  maxOpticalBudgetWu?: number,
 ): boolean {
   const dx = bx - ax, dz = bz - az;
   const horiz = Math.hypot(dx, dz);
-  if (horiz < 25) return true;
-  const steps = Math.max(2, Math.min(80, Math.ceil(horiz / rules.losStepMeters)));
-  let forestDepth = 0;
+  if (horiz <= FOW_CONFIG.minDetectionDistWu) return true;
+  const stepTarget = Math.min(rules.losStepMeters, 22);
+  const steps = Math.max(2, Math.min(110, Math.ceil(horiz / stepTarget)));
   const stepLen = horiz / steps;
+  const canopyH = FOW_CONFIG.forest.heightWu;
+  let forestDepth = 0;
+  let opticalCost = 0;
+
   for (let i = 1; i < steps; i++) {
     const k = i / steps;
     const x = ax + dx * k;
@@ -164,14 +216,23 @@ export function hasLineOfSight(
     const rayY = ay + (by - ay) * k;
     const ground = terrain.height(x, z);
     const blockY = terrain.occluderHeight ? Math.max(ground, terrain.occluderHeight(x, z)) : ground;
-    if (blockY > rayY + 1.5) return false;
-    if (!airbornePair && terrain.forestAt && rayY - ground < 14) {
+    // 室内出发前 24 wu 豁免自身建筑碰撞
+    if (blockY > rayY + 1.2 && !(i * stepLen < 24 && blockY - ground > 2)) return false;
+
+    let stepCost = stepLen;
+    if (terrain.forestAt && rayY - ground <= canopyH) {
       const f = terrain.forestAt(x, z);
-      if (f > 0.35) {
-        forestDepth += stepLen * f;
-        if (forestDepth >= rules.forestLosBlockMeters) return false;
+      if (f > 0.32) {
+        const prevDepth = forestDepth;
+        const added = stepLen * f;
+        forestDepth += added;
+        const forestCost = forestOpticalIntegral(forestDepth) - forestOpticalIntegral(prevDepth);
+        stepCost = stepLen * (1 - f) + forestCost;
+        if (!maxOpticalBudgetWu && !airbornePair && forestDepth >= rules.forestLosBlockMeters) return false;
       }
     }
+    opticalCost += stepCost;
+    if (maxOpticalBudgetWu !== undefined && opticalCost > maxOpticalBudgetWu) return false;
   }
   return true;
 }
@@ -199,6 +260,7 @@ export function estimateTeamVisibility(
   interface LiveUnit {
     unit: SceneUnit;
     x: number; y: number; z: number;
+    agl: number;
     optics: UnitOpticsSpec;
     forest: number;
     inBuilding: boolean;
@@ -217,40 +279,61 @@ export function estimateTeamVisibility(
     const ground = terrain.height(p.x, p.z);
     const bTop = u.foot && terrain.buildingTop ? terrain.buildingTop(p.x, p.y, p.z) : null;
     const inBuilding = bTop !== null || (u.foot && !!terrain.inBuilding?.(p.x, p.y, p.z));
+    // 空中单位保留真实离地高度 AGL（低飞直升机 ~15-22 wu、高飞 ~40-58 wu、高空战机 ~400 wu），不强行抬高
     const y = u.air
-      ? Math.max(p.y, ground + 15)
+      ? Math.max(p.y, ground + 6)
       : bTop !== null
-        ? Math.max(ground + 6, bTop + 1.5)
-        : ground + (u.foot ? (inBuilding ? 8 : 1.8) : 2.8);
+        ? Math.max(ground + 5, bTop + 1.5)
+        : ground + (u.foot ? (inBuilding ? 7 : 1.8) : 2.6);
+    const agl = Math.max(0, y - ground);
     const forest = !u.air && terrain.forestAt ? terrain.forestAt(p.x, p.z) : 0;
-    const live: LiveUnit = { unit: u, x: p.x, y, z: p.z, optics: opticsOf(u, catalog), forest, inBuilding };
+    const live: LiveUnit = { unit: u, x: p.x, y, z: p.z, agl, optics: opticsOf(u, catalog), forest, inBuilding };
     if (team === observerTeam) observers.push(live);
     else enemies.push(live);
   }
 
   const result = new Map<number, UnitVisibility>();
+  const highAltBorder = FOW_CONFIG.planeLowAltWu + 0.4 * (FOW_CONFIG.planeHighAltWu - FOW_CONFIG.planeLowAltWu);
   for (const target of enemies) {
     const firedRecently = recentlyFired.has(target.unit.id);
     const inForest = target.forest > 0.35;
     let stealth = stealthOf(target.unit, catalog);
     if (!target.unit.air) {
-      if (inForest) stealth *= rules.forestStealthBonus;
-      if (target.inBuilding) stealth *= rules.buildingStealthBonus;
+      let cover = 1.0;
+      if (inForest) cover = Math.max(cover, rules.forestStealthBonus);
+      if (target.inBuilding) cover = Math.max(cover, rules.buildingStealthBonus);
+      stealth *= cover;
     }
-    if (firedRecently) stealth = Math.max(0.55, stealth * rules.firingStealthFactor);
+    if (firedRecently) stealth = Math.max(0.32, stealth * rules.firingStealthFactor);
 
     let spotterId: number | null = null;
     let bestDist = Infinity;
     let bestRange = 0;
 
+    // 精确复现 AltitudeSystem：直升机恒定属 LowAlt，固定翼高于滞回阈值属 HighAlt
+    const isTargetHighAlt = target.unit.air
+      && target.unit.kind !== "helicopter"
+      && target.unit.model !== "helicopter"
+      && target.unit.model !== "attackHeli"
+      && target.unit.model !== "heavyTransportHeli"
+      && target.unit.model !== "rotorDrone"
+      && target.agl >= highAltBorder;
+
     for (const obs of observers) {
-      const baseOptics = target.unit.air ? obs.optics.air : obs.optics.ground;
-      const effectiveRange = baseOptics / Math.max(0.5, stealth);
+      let baseOptics: number;
+      if (!target.unit.air) {
+        baseOptics = obs.optics.ground;
+      } else if (isTargetHighAlt) {
+        baseOptics = Math.max(obs.optics.highAlt ?? obs.optics.air, obs.optics.radarHighAlt ?? 0);
+      } else {
+        baseOptics = Math.max(obs.optics.lowAlt ?? obs.optics.air, obs.optics.radarLowAlt ?? 0);
+      }
+      const effectiveRange = baseOptics / Math.max(0.32, stealth);
       const dist = Math.hypot(target.x - obs.x, target.z - obs.z);
       if (dist > effectiveRange || dist >= bestDist) continue;
-      // 极近距离（<120m）默认短兵相接可见；其余需检查地形与林地通视
+      // 贴脸最小强制发现距离（FowOfWarConfig.MinimumDetectionDistance = 45 wu = 90 UI m）
       const airbornePair = obs.unit.air || target.unit.air;
-      if (dist < 120 || hasLineOfSight(terrain, obs.x, obs.y, obs.z, target.x, target.y, target.z, airbornePair, rules)) {
+      if (dist <= FOW_CONFIG.minDetectionDistWu || hasLineOfSight(terrain, obs.x, obs.y, obs.z, target.x, target.y, target.z, airbornePair, rules, effectiveRange)) {
         spotterId = obs.unit.id;
         bestDist = dist;
         bestRange = effectiveRange;

@@ -100,8 +100,8 @@ export interface CueAcousticProfile {
 }
 
 export const CUE_PROFILES: Record<Cue, CueAcousticProfile> = {
-  select: { reverbWeight: 0.04, sampleTrim: 0.58, pitchSpread: 0.015, lowShelfBoost: 0 },
-  capture: { reverbWeight: 0.12, sampleTrim: 0.72, pitchSpread: 0, lowShelfBoost: 0 },
+  select: { reverbWeight: 0, sampleTrim: 0.62, pitchSpread: 0.01, lowShelfBoost: 0 },
+  capture: { reverbWeight: 0, sampleTrim: 0.72, pitchSpread: 0, lowShelfBoost: 0 },
   rifle: { reverbWeight: 0.28, sampleTrim: 0.72, pitchSpread: 0.07, lowShelfBoost: 0 },
   machineGun: { reverbWeight: 0.34, sampleTrim: 0.78, pitchSpread: 0.06, lowShelfBoost: 0 },
   autocannon: { reverbWeight: 0.44, sampleTrim: 0.86, pitchSpread: 0.05, lowShelfBoost: 1.5 },

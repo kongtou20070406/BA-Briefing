@@ -18,7 +18,7 @@ BA-Briefing 的代码采用 MIT 许可（见 [LICENSE](LICENSE)）。下面列�
 | `src/import/tables.json` | 单位的类型、角色、兵种、载员与英文名；弹药的弹道、速度、杀伤半径与英文名 | BA-Units 整理的游戏数据表 |
 | `src/import/variants.json` | 单位改型选项与改型名称 | BA-Units 整理的游戏数据表（Units、Modifications、Options） |
 | `src/replay-soundbank/bank.json` | 战斗、点选、占领、履带与旋翼等 17 种回放音效的弹药/武器/底盘分类表 | 分类索引来自游戏弹药、武器和底盘预设 |
-| `src/replay-soundbank/combat.ogg` | 写实战场实录音效库（步枪/机枪/机炮/坦克主炮/榴弹炮/迫击炮/导弹发射/爆炸/核爆/履带/直升机旋翼/机械点选） | 由 CC0 / 公有领域 / CC BY 4.0 实录音频剪辑混音制成：Free Firearm Sound Library（CC0）、CC0 Public Domain Sounds / Warfork（CC0）、Wikimedia Commons（US Army Salute Cannon / Explosions LS100150–155 公有领域；Chinook Helicopter CC0；WWS Diesel Locomotive & Tractor CC BY 4.0） |
+| `src/replay-soundbank/combat.ogg` | 写实战场与界面实录音效库（步枪/机枪/机炮/坦克主炮/榴弹炮/迫击炮/导弹发射/爆炸/核爆/履带/直升机旋翼/机械开关点选/声学管钟占领提示） | 全部由 CC0 / 公有领域 / CC BY 4.0 真实录制音频剪辑混音制成（无合成器音色）：Free Firearm Sound Library（CC0）、CC0 Public Domain Sounds / Warfork（CC0）、Wikimedia Commons（US Army Salute Cannon / Explosions LS100150–155 / Clickick switch 公有领域；Chinook Helicopter / gsb1039 clock-chime-tubebells-handbells-vibes CC0；WWS Diesel Locomotive & Tractor CC BY 4.0） |
 | `src/replay/unit-label-assets/` | 单位标签底板、边框、血条、压制辉光、四项部件图标与单位剪影图集 | 《Broken Arrow》1.3.0 的 `prefabsgui` 资源包，按 `HUD/Labels/Label.prefab` 布局；剪影来自 BA-DeckEditor，按 BA-Units 的型号与改型选项匹配剪影 |
 | `src/import/status-limits.json` | 血量上限、装甲选项对应血量、压制上限 | BA-Units 的 Units、UnitArmors、Armors、Options 数据表；压制等级阈值来自游戏的 Buff Config |
 

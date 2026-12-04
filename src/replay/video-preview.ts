@@ -8,6 +8,9 @@ export interface VideoCapture {
   end(): void;
 }
 
+const PREVIEW_PLAY_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.8a.65.65 0 0 1 .98-.56l8.2 5.2a.65.65 0 0 1 0 1.12l-8.2 5.2a.65.65 0 0 1-.98-.56V2.8Z"/></svg>';
+const PREVIEW_PAUSE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.6" width="3.2" height="10.8" rx="0.9"/><rect x="9.3" y="2.6" width="3.2" height="10.8" rx="0.9"/></svg>';
+
 /** 预览与编码共用同一绘帧入口。暂停后立刻归还场景画布，保留最后一帧供比较。 */
 export function mountVideoPreview(host: HTMLFieldSetElement, capture: (size: VideoSize) => VideoCapture) {
   const canvas = host.querySelector("canvas")!;
@@ -24,7 +27,7 @@ export function mountVideoPreview(host: HTMLFieldSetElement, capture: (size: Vid
     pending = 0;
     session?.end();
     session = null;
-    play.textContent = "▶";
+    play.innerHTML = PREVIEW_PLAY_SVG;
     play.setAttribute("aria-label", "播放预览");
   }
   function draw() {
@@ -42,7 +45,7 @@ export function mountVideoPreview(host: HTMLFieldSetElement, capture: (size: Vid
     if (session || !clip) { pause(); return; }
     if (position >= clip.end) position = clip.start;
     session = capture(canvas);
-    play.textContent = "Ⅱ";
+    play.innerHTML = PREVIEW_PAUSE_SVG;
     play.setAttribute("aria-label", "暂停预览");
     const startTime = performance.now(), from = position;
     const animate = (now: number) => {

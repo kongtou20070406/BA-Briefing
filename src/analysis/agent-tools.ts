@@ -24,6 +24,7 @@ import {
 } from "./visibility";
 import { sampleTrack, unitPhase, type ReplayScene, type SceneUnit } from "../replay/scene";
 import { statusAt } from "../replay/unit-status";
+import { FOW_CONFIG, searchUnitSpecs, unitSpecById } from "../import/unit-specs";
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
@@ -167,6 +168,20 @@ export const REPLAY_AGENT_TOOL_SCHEMAS: readonly AgentToolSchema[] = [
         supplies: { type: "boolean" },
         focus: { type: "boolean" },
         captions: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "lookup_unit_specs",
+    description: "查询《Broken Arrow》内置兵种数据库（对地/低空/高空光学、隐蔽倍率、防空雷达距离、速度、血量、装甲、造价）及视野规则常量（森林 15wu 树冠与 2x 掩体隐蔽等），支持按 unitId、回放实例 instanceId 或名称关键词检索。",
+    parameters: {
+      type: "object",
+      properties: {
+        unitId: { type: "integer" },
+        instanceId: { type: "integer" },
+        query: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 25 },
       },
       additionalProperties: false,
     },
@@ -780,6 +795,7 @@ export class ReplayAgentToolkit {
       kills,
       carried: u.carried,
       reportMetric: this.scene.report?.unitMetrics[String(u.id)] ?? null,
+      specs: unitSpecById(u.unit) ?? null,
       waypoints,
     };
   }
@@ -877,6 +893,23 @@ export class ReplayAgentToolkit {
     return { ok: true, context: this.options.bridge.getContext() };
   }
 
+  lookupUnitSpecs(args: { unitId?: number; instanceId?: number; query?: string; limit?: number }) {
+    let typeId = args.unitId;
+    if (typeId === undefined && args.instanceId !== undefined) {
+      typeId = this.scene.byId.get(args.instanceId)?.unit;
+    }
+    if (typeId !== undefined) {
+      const spec = unitSpecById(typeId);
+      if (!spec) return { error: `未找到兵种类型 #${typeId} 的参数记录` };
+      return { spec, fowConfig: FOW_CONFIG };
+    }
+    if (args.query) {
+      const matches = searchUnitSpecs(args.query, Math.min(25, Math.max(1, args.limit ?? 12)));
+      return { count: matches.length, matches, fowConfig: FOW_CONFIG };
+    }
+    return { error: "请提供 unitId、instanceId 或 query 关键词" };
+  }
+
   /** 供外部 Agent Loop 统一按工具名分派执行。 */
   executeTool(name: string, args: Record<string, unknown> = {}, ctx?: ToolExecutionContext): unknown {
     switch (name) {
@@ -889,6 +922,7 @@ export class ReplayAgentToolkit {
       case "set_playback": return this.setPlayback(args as ReplayPlaybackCommand, ctx);
       case "select_unit": return this.selectUnit(args as Parameters<ReplayAgentToolkit["selectUnit"]>[0], ctx);
       case "set_display": return this.setDisplay(args as ReplayDisplayCommand, ctx);
+      case "lookup_unit_specs": return this.lookupUnitSpecs(args as Parameters<ReplayAgentToolkit["lookupUnitSpecs"]>[0]);
       default: return { error: `未知工具：${name}` };
     }
   }

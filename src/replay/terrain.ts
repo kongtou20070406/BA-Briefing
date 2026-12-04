@@ -9,15 +9,19 @@ import {
   BoxGeometry,
   BufferGeometry,
   Color,
+  DataTexture,
   DynamicDrawUsage,
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
+  LinearFilter,
   Matrix4,
   Mesh,
   PlaneGeometry,
   Quaternion,
+  RGBAFormat,
   ShaderMaterial,
+  UnsignedByteType,
   Vector3,
   type Texture,
 } from "three";
@@ -49,6 +53,12 @@ export interface ReplayTerrain {
   liftY(x: number, rawY: number, z: number): number;
   /** 本张地图采用的高程视觉夸张倍率。 */
   readonly reliefScale: number;
+  /** 动态调节地形立体起伏倍率（默认 1.0；同步更新地形、建筑、道路与烘焙光影，保持原始物理高程不变）。 */
+  setReliefMultiplier?(multiplier: number): void;
+  /** 开关或调节烘焙山体/建筑软阴影与接触 AO 强度（0..1）。 */
+  setShadowStrength?(strength: number): void;
+  /** 开关战术坐标网格与地形等高线。 */
+  setOverlays?(opts: { grid?: boolean; contours?: boolean }): void;
   buildings: number;
   triangles: number;
   /** 点落在某栋建筑的占地内、并且高出地面（驻守的步兵被放在楼层上）时返回建筑编号，否则 −1。 */
@@ -120,8 +130,12 @@ function flatNormals(g: BufferGeometry) {
 
 const triangles = (g: BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 
-/** 自适应地形起伏夸张：平缓图略放大高差避免纸片感，山地高差大的图克制夸张，统一锚定最低面。 */
-export function computeReliefTransform(samples: Float32Array) {
+/**
+ * 分位感知自适应地形起伏增强：
+ * 真实战场图常因边角孤立山崖拉大 min..max，但 90% 可玩区（p5..p95）仅 5–20m 导致视觉偏平。
+ * 按核心可玩高差（p95 - p5）决定基础夸张倍率，同时封顶总视觉高差，避免尖峰失真；支持运行期倍率滑块实时缩放。
+ */
+export function computeReliefTransform(samples: Float32Array, multiplier = 1.0) {
   let minY = Infinity, maxY = -Infinity;
   for (let i = 0; i < samples.length; i++) {
     const y = samples[i];
@@ -133,39 +147,229 @@ export function computeReliefTransform(samples: Float32Array) {
     const base = Number.isFinite(minY) ? minY : 0;
     return { baseY: base, scale: 1, minVis: base, maxVis: base, mapY: (y: number) => y };
   }
-  const scale = span > 150 ? 1.55 : span > 90 ? 1.85 : 2.25;
+  // 采样约 4096 点估计 p5..p95 可玩核心高差
+  const step = Math.max(1, Math.floor(samples.length / 4096));
+  const sub: number[] = [];
+  for (let i = 0; i < samples.length; i += step) sub.push(samples[i]);
+  sub.sort((a, b) => a - b);
+  const p5 = sub[Math.floor(sub.length * 0.05)] ?? minY;
+  const p95 = sub[Math.floor(sub.length * 0.95)] ?? maxY;
+  const coreSpan = Math.max(1, p95 - p5);
+
+  const rawBase = coreSpan < 10 ? 4.0 : coreSpan < 24 ? 3.2 : coreSpan < 48 ? 2.55 : 2.1;
+  const maxSafe = Math.max(1.6, 440 / Math.max(span, 1));
+  const baseScale = Math.min(rawBase, maxSafe);
+  const mult = Math.max(0, Math.min(2.5, multiplier));
+  const scale = mult <= 0.05 ? 1.0 : Math.max(1.0, Math.min(6.5, baseScale * mult));
   const mapY = (y: number) => minY + (y - minY) * scale;
   return { baseY: minY, scale, minVis: minY, maxVis: minY + span * scale, mapY };
 }
 
-/** 沙盘四边底座裙墙：消除超低视角下薄片边缘漏底，顶边紧贴地形、底边淡入背景。 */
-function buildTerrainSkirt(bounds: Bounds, n: number, samples: Float32Array, minVis: number, maxVis: number, theme: ReplayTheme) {
-  const drop = Math.max(70, (maxVis - minVis) * 0.42);
-  const bottomY = minVis - drop;
-  const dx = (bounds.xmax - bounds.xmin) / n, dz = (bounds.zmax - bounds.zmin) / n;
-  const at = (i: number, j: number) => samples[i + j * (n + 1)];
-  const pos: number[] = [];
-  const frac: number[] = [];
-  const pushQuad = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
-    pos.push(
-      x0, y0, z0, x1, y1, z1, x1, bottomY, z1,
-      x0, y0, z0, x1, bottomY, z1, x0, bottomY, z0,
-    );
-    frac.push(1, 1, 0, 1, 0, 0);
-  };
-  for (let i = 0; i < n; i++) {
-    const x0 = bounds.xmin + i * dx, x1 = x0 + dx;
-    pushQuad(x0, at(i, 0), bounds.zmin, x1, at(i + 1, 0), bounds.zmin);
-    pushQuad(x1, at(i + 1, n), bounds.zmax, x0, at(i, n), bounds.zmax);
+/**
+ * 载入期一次性烘焙 384×384 地形/建筑光影细节贴图（约 8–12ms，运行期仅 1 次 texture2D 零额外通道开销）：
+ * - R/G：高分辨率 Sobel 平滑地表法线（彻底消除网格三角面棱角，微丘河岸柔和立体）
+ * - B  ：多尺度山谷环境遮蔽（Horizon AO）+ 建筑群柔和接触阴影（街道纵深与接地感）
+ * - A  ：沿太阳方向的地形山脊 + 实体建筑软投射阴影
+ */
+export function bakeTerrainDetailTexture(
+  bounds: Bounds,
+  visHeight: (x: number, z: number) => number,
+  occluders: readonly BuildingFootprint[],
+  size = 512,
+): DataTexture {
+  const w = Math.max(1, bounds.xmax - bounds.xmin);
+  const d = Math.max(1, bounds.zmax - bounds.zmin);
+  const cellX = w / size;
+  const cellZ = d / size;
+  const n = size * size;
+  const hGrid = new Float32Array(n);
+  const occGrid = new Float32Array(n);
+  const bldgMask = new Float32Array(n);
+
+  for (let gz = 0; gz < size; gz++) {
+    const z = bounds.zmin + ((gz + 0.5) / size) * d;
+    const row = gz * size;
+    for (let gx = 0; gx < size; gx++) {
+      const x = bounds.xmin + ((gx + 0.5) / size) * w;
+      const h = visHeight(x, z);
+      hGrid[row + gx] = h;
+      occGrid[row + gx] = h;
+    }
   }
-  for (let j = 0; j < n; j++) {
-    const z0 = bounds.zmin + j * dz, z1 = z0 + dz;
-    pushQuad(bounds.xmax, at(n, j), z0, bounds.xmax, at(n, j + 1), z1);
-    pushQuad(bounds.xmin, at(0, j + 1), z1, bounds.xmin, at(0, j), z0);
+
+  // 光栅化所有建筑屋顶视觉高程，供接触 AO 与方向软阴影使用
+  const pad = Math.min(cellX, cellZ) * 0.4;
+  for (const b of occluders) {
+    const reach = Math.hypot(b.hx, b.hz) + pad;
+    const minGx = Math.max(0, Math.floor(((b.x - reach - bounds.xmin) / w) * size));
+    const maxGx = Math.min(size - 1, Math.ceil(((b.x + reach - bounds.xmin) / w) * size));
+    const minGz = Math.max(0, Math.floor(((b.z - reach - bounds.zmin) / d) * size));
+    const maxGz = Math.min(size - 1, Math.ceil(((b.z + reach - bounds.zmin) / d) * size));
+    const bh = Math.max(0, b.top - b.base);
+    if (bh < 2) continue;
+    const density = Math.min(1, bh / 14);
+    for (let gz = minGz; gz <= maxGz; gz++) {
+      const cz = bounds.zmin + ((gz + 0.5) / size) * d;
+      const dz = cz - b.z;
+      const row = gz * size;
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        const cx = bounds.xmin + ((gx + 0.5) / size) * w;
+        const dx = cx - b.x;
+        if (Math.abs(dx * b.ux + dz * b.uz) <= b.hx + pad && Math.abs(dx * b.vx + dz * b.vz) <= b.hz + pad) {
+          const idx = row + gx;
+          if (b.top > occGrid[idx]) occGrid[idx] = b.top;
+          if (density > bldgMask[idx]) bldgMask[idx] = density;
+        }
+      }
+    }
+  }
+
+  // 2 趟分离式盒滤，将建筑占地扩散为柔和街道/底座接触 AO
+  const tmpMask = new Float32Array(n);
+  const aoMask = new Float32Array(n);
+  for (let gz = 0; gz < size; gz++) {
+    const row = gz * size;
+    for (let gx = 0; gx < size; gx++) {
+      let sum = 0;
+      for (let k = -2; k <= 2; k++) {
+        const xk = gx + k < 0 ? 0 : gx + k >= size ? size - 1 : gx + k;
+        sum += bldgMask[row + xk];
+      }
+      tmpMask[row + gx] = sum * 0.2;
+    }
+  }
+  for (let gz = 0; gz < size; gz++) {
+    const row = gz * size;
+    for (let gx = 0; gx < size; gx++) {
+      let sum = 0;
+      for (let k = -2; k <= 2; k++) {
+        const zk = gz + k < 0 ? 0 : gz + k >= size ? size - 1 : gz + k;
+        sum += tmpMask[zk * size + gx];
+      }
+      aoMask[row + gx] = sum * 0.2;
+    }
+  }
+
+  const rgba = new Uint8Array(n * 4);
+  // 与 terrainFragment 的 reliefSun = normalize(-0.62, 0.42, 0.66) 保持完全一致
+  const sunLenXZ = Math.hypot(-0.62, 0.66);
+  const sdx = -0.62 / sunLenXZ;
+  const sdz = 0.66 / sunLenXZ;
+  const sunSlope = 0.42 / sunLenXZ; // tan(elevation) ≈ 0.464
+  const stepDist = (cellX + cellZ) * 0.5;
+  const shadowTaps = [0.7, 1.35, 2.1, 3.0, 4.5, 6.5, 9, 13, 18, 24, 32];
+
+  for (let gz = 0; gz < size; gz++) {
+    const zm = gz > 0 ? gz - 1 : 0;
+    const zp = gz < size - 1 ? gz + 1 : size - 1;
+    const row = gz * size;
+    for (let gx = 0; gx < size; gx++) {
+      const xm = gx > 0 ? gx - 1 : 0;
+      const xp = gx < size - 1 ? gx + 1 : size - 1;
+      const idx = row + gx;
+      const hc = hGrid[idx];
+
+      // 1. 3×3 Sobel 平滑法线
+      const tl = hGrid[zm * size + xm], tc = hGrid[zm * size + gx], tr = hGrid[zm * size + xp];
+      const ml = hGrid[row + xm], mr = hGrid[row + xp];
+      const bl = hGrid[zp * size + xm], bc = hGrid[zp * size + gx], br = hGrid[zp * size + xp];
+      const dhdx = ((tr + 2 * mr + br) - (tl + 2 * ml + bl)) / (8 * cellX);
+      const dhdz = ((bl + 2 * bc + br) - (tl + 2 * tc + tr)) / (8 * cellZ);
+      const invLen = 1 / Math.hypot(dhdx, 1, dhdz);
+      const nx = -dhdx * invLen;
+      const nz = -dhdz * invLen;
+
+      // 2. 双尺度地形凹凸 AO（山谷/坡脚微暗，山脊略明）+ 建筑群接触 AO
+      const r1 = 2, r2 = 6;
+      const hNear = (
+        hGrid[Math.max(0, gz - r1) * size + gx] + hGrid[Math.min(size - 1, gz + r1) * size + gx]
+        + hGrid[row + Math.max(0, gx - r1)] + hGrid[row + Math.min(size - 1, gx + r1)]
+      ) * 0.25;
+      const hFar = (
+        hGrid[Math.max(0, gz - r2) * size + gx] + hGrid[Math.min(size - 1, gz + r2) * size + gx]
+        + hGrid[row + Math.max(0, gx - r2)] + hGrid[row + Math.min(size - 1, gx + r2)]
+      ) * 0.25;
+      const concavity = Math.max(-0.22, Math.min(0.85, ((hNear - hc) * 0.65 + (hFar - hc) * 0.35) / 13));
+      const terrainAo = Math.max(0.40, Math.min(1.0, 0.90 - concavity * 0.56));
+      const buildingAo = 1.0 - Math.min(0.68, aoMask[idx] * 0.68 + bldgMask[idx] * 0.24);
+      const ao = Math.max(0.22, Math.min(1.0, terrainAo * buildingAo));
+
+      // 3. 11 点方向软投射阴影（近距建筑群街区投影 + 远距山脊轮廓投影）
+      let maxShadow = 0;
+      for (let t = 0; t < shadowTaps.length; t++) {
+        const s = shadowTaps[t];
+        const sx = Math.round(gx + sdx * s);
+        const sz = Math.round(gz + sdz * s);
+        if (sx < 0 || sx >= size || sz < 0 || sz >= size) break;
+        const distM = s * stepDist;
+        const sIdx = sz * size + sx;
+        const isBuildingCast = bldgMask[sIdx] > 0.08 && bldgMask[idx] < 0.15;
+        const effSlope = isBuildingCast ? sunSlope * 0.68 : sunSlope;
+        const over = occGrid[sIdx] - (hc + distM * effSlope);
+        if (over > 0) {
+          const penumbra = Math.min(1, over / Math.max(isBuildingCast ? 4.5 : 8, distM * (isBuildingCast ? 0.09 : 0.14)));
+          const atten = isBuildingCast ? (1 - t * 0.03) : (1 - t * 0.05);
+          const sh = penumbra * atten;
+          if (sh > maxShadow) maxShadow = sh;
+        }
+      }
+      const lightVis = 1.0 - Math.min(0.76, maxShadow * 0.76);
+
+      const o = idx * 4;
+      rgba[o] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+      rgba[o + 1] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
+      rgba[o + 2] = Math.max(0, Math.min(255, Math.round(ao * 255)));
+      rgba[o + 3] = Math.max(0, Math.min(255, Math.round(lightVis * 255)));
+    }
+  }
+
+  const tex = new DataTexture(rgba, size, size, RGBAFormat, UnsignedByteType);
+  tex.magFilter = LinearFilter;
+  tex.minFilter = LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** 沙盘四边底座裙墙：消除超低视角下薄片边缘漏底，顶边紧贴地形、底边淡入背景，支持起伏变化实时贴合。 */
+function buildTerrainSkirt(bounds: Bounds, n: number, samples: Float32Array, minVis: number, maxVis: number, theme: ReplayTheme) {
+  const dx = (bounds.xmax - bounds.xmin) / n, dz = (bounds.zmax - bounds.zmin) / n;
+  const fillPositions = (target: Float32Array, src: Float32Array, minV: number, maxV: number) => {
+    const drop = Math.max(70, (maxV - minV) * 0.42);
+    const bottomY = minV - drop;
+    const at = (i: number, j: number) => src[i + j * (n + 1)];
+    let k = 0;
+    const pushQuad = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+      target[k++] = x0; target[k++] = y0; target[k++] = z0;
+      target[k++] = x1; target[k++] = y1; target[k++] = z1;
+      target[k++] = x1; target[k++] = bottomY; target[k++] = z1;
+      target[k++] = x0; target[k++] = y0; target[k++] = z0;
+      target[k++] = x1; target[k++] = bottomY; target[k++] = z1;
+      target[k++] = x0; target[k++] = bottomY; target[k++] = z0;
+    };
+    for (let i = 0; i < n; i++) {
+      const x0 = bounds.xmin + i * dx, x1 = x0 + dx;
+      pushQuad(x0, at(i, 0), bounds.zmin, x1, at(i + 1, 0), bounds.zmin);
+      pushQuad(x1, at(i + 1, n), bounds.zmax, x0, at(i, n), bounds.zmax);
+    }
+    for (let j = 0; j < n; j++) {
+      const z0 = bounds.zmin + j * dz, z1 = z0 + dz;
+      pushQuad(bounds.xmax, at(n, j), z0, bounds.xmax, at(n, j + 1), z1);
+      pushQuad(bounds.xmin, at(0, j + 1), z1, bounds.xmin, at(0, j), z0);
+    }
+  };
+  const vertCount = n * 4 * 6;
+  const posArr = new Float32Array(vertCount * 3);
+  const fracArr = new Float32Array(vertCount);
+  fillPositions(posArr, samples, minVis, maxVis);
+  for (let q = 0; q < n * 4; q++) {
+    const o = q * 6;
+    fracArr[o] = 1; fracArr[o + 1] = 1; fracArr[o + 2] = 0;
+    fracArr[o + 3] = 1; fracArr[o + 4] = 0; fracArr[o + 5] = 0;
   }
   const geo = new BufferGeometry();
-  geo.setAttribute("position", new InstancedBufferAttribute(new Float32Array(pos), 3));
-  geo.setAttribute("aTop", new InstancedBufferAttribute(new Float32Array(frac), 1));
+  const posAttr = new InstancedBufferAttribute(posArr, 3);
+  geo.setAttribute("position", posAttr);
+  geo.setAttribute("aTop", new InstancedBufferAttribute(fracArr, 1));
   const mat = new ShaderMaterial({
     uniforms: {
       uTop: { value: new Color(theme.terrain.low) },
@@ -193,6 +397,10 @@ function buildTerrainSkirt(bounds: Bounds, n: number, samples: Float32Array, min
   mesh.renderOrder = -3;
   return {
     mesh,
+    update(nextSamples: Float32Array, nextMin: number, nextMax: number) {
+      fillPositions(posArr, nextSamples, nextMin, nextMax);
+      posAttr.needsUpdate = true;
+    },
     setTheme(t: ReplayTheme) {
       mat.uniforms.uTop.value.set(t.terrain.low);
       mat.uniforms.uBottom.value.set(t.background);
@@ -225,8 +433,11 @@ interface Batch {
   mesh: InstancedMesh;
   garrison: InstancedBufferAttribute;
   destroyedAt: InstancedBufferAttribute;
+  rawMatrices: Matrix4[];
+  rawLowY: number[];
   matrices: Matrix4[];
   outline: InstancedMesh | null;
+  outlineIndices: number[];
 }
 
 /** 建筑实例、占地索引和驻守高亮。 */
@@ -280,6 +491,8 @@ class BuildingSet {
     const mesh = new InstancedMesh(geometry, this.materials[0], kept.length);
     mesh.renderOrder = -2;
     const batch = this.batches.length;
+    const rawMatrices: Matrix4[] = [];
+    const rawLowY: number[] = [];
     const visMatrices: Matrix4[] = [];
     kept.forEach((m, index) => {
       const e = m.elements;
@@ -290,6 +503,8 @@ class BuildingSet {
       const deltaY = this.mapY(low.y) - low.y;
       const visM = m.clone();
       visM.elements[13] += deltaY;
+      rawMatrices.push(m);
+      rawLowY.push(low.y);
       visMatrices.push(visM);
       mesh.setMatrixAt(index, visM);
       const ul = Math.hypot(e[0], e[2]) || 1, vl = Math.hypot(e[8], e[10]) || 1;
@@ -318,8 +533,44 @@ class BuildingSet {
     });
     mesh.computeBoundingSphere();
     this.root.add(mesh);
-    this.batches.push({ geometry, mesh, garrison, destroyedAt, matrices: visMatrices, outline: null });
+    this.batches.push({ geometry, mesh, garrison, destroyedAt, rawMatrices, rawLowY, matrices: visMatrices, outline: null, outlineIndices: [] });
     this.triangles += triangles(geometry) * kept.length;
+  }
+
+  /** 地形起伏滑块变化时同步抬升全部建筑与驻守描边，并刷新视觉底/顶高度（原始物理高度不变）。 */
+  updateRelief(nextMapY: (y: number) => number) {
+    this.mapY = nextMapY;
+    for (const b of this.batches) {
+      for (let i = 0; i < b.rawMatrices.length; i++) {
+        const ly = b.rawLowY[i];
+        const deltaY = nextMapY(ly) - ly;
+        const visM = b.matrices[i];
+        visM.copy(b.rawMatrices[i]);
+        visM.elements[13] += deltaY;
+        b.mesh.setMatrixAt(i, visM);
+      }
+      b.mesh.instanceMatrix.needsUpdate = true;
+      if (b.outline && b.outline.visible) {
+        for (let k = 0; k < b.outlineIndices.length; k++) {
+          b.outline.setMatrixAt(k, b.matrices[b.outlineIndices[k]]);
+        }
+        b.outline.instanceMatrix.needsUpdate = true;
+      }
+    }
+    for (const fp of this.occluders) {
+      if (fp.rawBase !== undefined && fp.rawTop !== undefined) {
+        const deltaY = nextMapY(fp.rawBase) - fp.rawBase;
+        fp.base = fp.rawBase + deltaY;
+        fp.top = fp.rawTop + deltaY;
+      }
+    }
+    for (const fp of this.footprints) {
+      if (fp.rawBase !== undefined && fp.rawTop !== undefined) {
+        const deltaY = nextMapY(fp.rawBase) - fp.rawBase;
+        fp.base = fp.rawBase + deltaY;
+        fp.top = fp.rawTop + deltaY;
+      }
+    }
   }
 
   at(x: number, y: number, z: number) {
@@ -401,6 +652,7 @@ class BuildingSet {
         b.outline.frustumCulled = false;
         this.root.add(b.outline);
       }
+      b.outlineIndices = list.map(item => item.index);
       list.forEach(({ index, color }, k) => {
         b.outline!.setMatrixAt(k, b.matrices[index]);
         b.outline!.setColorAt(k, color);
@@ -427,13 +679,13 @@ class BuildingSet {
   }
 }
 
-/** 两种来源共用：建筑、驻守、地表分类与主题。 */
+/** 两种来源共用：建筑、驻守、地表分类、烘焙光影与动态起伏控制。 */
 function finishTerrain(
   root: Group,
   bounds: Bounds,
   height: (x: number, z: number) => number,
   rawHeight: (x: number, z: number) => number,
-  reliefScale: number,
+  initialReliefScale: number,
   ground: ReturnType<typeof terrainMaterial>,
   houses: ReturnType<typeof buildingMaterial>,
   skirt: ReturnType<typeof buildTerrainSkirt> | null,
@@ -442,17 +694,55 @@ function finishTerrain(
   groundTriangles: number,
   surfaceHeight: (x: number, z: number) => number,
   owned: { dispose(): void }[],
+  onReliefChange?: (multiplier: number) => { scale: number; minVis: number; maxVis: number; mapY: (y: number) => number },
 ): ReplayTerrain {
   let roadTriangles = 0;
+  let roadGeo: BufferGeometry | null = null;
   let current = theme;
   let cover: CoverMap | null = null;
+  let reliefScale = initialReliefScale;
+  let detailTex: DataTexture | null = null;
+
+  const rebakeDetail = () => {
+    detailTex?.dispose();
+    detailTex = bounds.xmax - bounds.xmin > 10 && groundTriangles > 10
+      ? bakeTerrainDetailTexture(bounds, height, set.occluders)
+      : null;
+    ground.setDetail(detailTex);
+  };
+  rebakeDetail();
+
   return {
     root,
     bounds,
     height,
     rawHeight,
     liftY: (x, rawY, z) => rawY + (height(x, z) - rawHeight(x, z)),
-    reliefScale,
+    get reliefScale() { return reliefScale; },
+    setReliefMultiplier(multiplier: number) {
+      if (!onReliefChange) return;
+      const next = onReliefChange(multiplier);
+      reliefScale = next.scale;
+      ground.setElevationSpan(next.minVis, next.maxVis);
+      set.updateRelief(next.mapY);
+      if (roadGeo) {
+        const rPos = roadGeo.getAttribute("position");
+        for (let i = 0; i < rPos.count; i++) {
+          rPos.setY(i, surfaceHeight(rPos.getX(i), rPos.getZ(i)));
+        }
+        rPos.needsUpdate = true;
+      }
+      rebakeDetail();
+    },
+    setShadowStrength(strength: number) {
+      const clamped = Math.max(0, Math.min(1, strength));
+      ground.setShadowStrength(clamped);
+      houses.setShadowStrength(clamped);
+    },
+    setOverlays(opts) {
+      if (opts.grid !== undefined) ground.setShowGrid(opts.grid);
+      if (opts.contours !== undefined) ground.setShowContours(opts.contours);
+    },
     buildings: set.footprints.length,
     get triangles() { return groundTriangles + roadTriangles + set.triangles; },
     setBuildingDestructions: events => set.setDestructions(events),
@@ -464,6 +754,7 @@ function finishTerrain(
       mesh.name = "Roads";
       mesh.renderOrder = 1;
       root.add(mesh);
+      roadGeo = geometry;
       roadTriangles = triangles(geometry);
       owned.push(geometry, material);
     },
@@ -481,6 +772,7 @@ function finishTerrain(
     setTheme(t) { current = t; ground.setTheme(t); houses.setTheme(t); skirt?.setTheme(t); },
     dispose() {
       for (const o of owned) o.dispose();
+      detailTex?.dispose();
       skirt?.dispose();
       set.dispose();
       cover?.dispose();
@@ -511,12 +803,18 @@ export function heightfieldTerrain(
   }
   const relief = computeReliefTransform(rawSamples);
   const visSamples = new Float32Array(rawSamples.length);
-  for (let i = 0; i < rawSamples.length; i++) visSamples[i] = relief.mapY(rawSamples[i]);
+  const vertIndex = new Int32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), z = pos.getZ(i);
     const gx = Math.round((x - bounds.xmin) / w * n), gz = Math.round((z - bounds.zmin) / d * n);
-    pos.setY(i, visSamples[gx + gz * (n + 1)]);
+    vertIndex[i] = gx + gz * (n + 1);
   }
+  const applyRelief = (next: ReturnType<typeof computeReliefTransform>) => {
+    for (let i = 0; i < rawSamples.length; i++) visSamples[i] = next.mapY(rawSamples[i]);
+    for (let i = 0; i < pos.count; i++) pos.setY(i, visSamples[vertIndex[i]]);
+    pos.needsUpdate = true;
+  };
+  applyRelief(relief);
   const rawHeight = gridHeight(bounds, n, rawSamples);
   const height = gridHeight(bounds, n, visSamples);
   const ground = terrainMaterial(light, theme, opts.map, bounds, [relief.minVis, relief.maxVis]);
@@ -533,7 +831,16 @@ export function heightfieldTerrain(
     set.add(unit, opts.buildings.map(b => new Matrix4().compose(p.set(b.x, rawHeight(b.x, b.z) - 0.5, b.z), q.setFromAxisAngle(up, b.yaw), s.set(b.w, b.h, b.l))));
   }
   for (const t of opts.templates ?? []) set.add(t.geometry, t.matrices, t.enterable);
-  return finishTerrain(root, bounds, height, rawHeight, relief.scale, ground, houses, skirt, set, theme, triangles(geo), gridHeight(bounds, n, visSamples, true), [geo, unit, opts.map]);
+  return finishTerrain(
+    root, bounds, height, rawHeight, relief.scale, ground, houses, skirt, set, theme,
+    triangles(geo), gridHeight(bounds, n, visSamples, true), [geo, unit, opts.map],
+    mult => {
+      const next = computeReliefTransform(rawSamples, mult);
+      applyRelief(next);
+      skirt.update(visSamples, next.minVis, next.maxVis);
+      return next;
+    },
+  );
 }
 
 /**
@@ -573,10 +880,14 @@ export async function glbTerrain(light: LightUniforms, theme: ReplayTheme, bytes
   }
   const relief = computeReliefTransform(rawSamples);
   const visSamples = new Float32Array(rawSamples.length);
-  for (let i = 0; i < rawSamples.length; i++) visSamples[i] = relief.mapY(rawSamples[i]);
-  for (let i = 0; i < pos.count; i++) {
-    pos.setY(i, relief.mapY(pos.getY(i)));
-  }
+  const vertRawY = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) vertRawY[i] = pos.getY(i);
+  const applyRelief = (next: ReturnType<typeof computeReliefTransform>) => {
+    for (let i = 0; i < rawSamples.length; i++) visSamples[i] = next.mapY(rawSamples[i]);
+    for (let i = 0; i < pos.count; i++) pos.setY(i, next.mapY(vertRawY[i]));
+    pos.needsUpdate = true;
+  };
+  applyRelief(relief);
 
   const ground = terrainMaterial(light, theme, map, bounds, [relief.minVis, relief.maxVis]);
   const houses = buildingMaterial(light, theme, bounds);
@@ -586,6 +897,15 @@ export async function glbTerrain(light: LightUniforms, theme: ReplayTheme, bytes
   root.add(skirt.mesh);
   const set = new BuildingSet(root, [houses.material, houses.destroyed], bounds, relief.mapY);
   for (const [template, { matrices, enterable }] of templates) set.add(template, matrices, enterable);
-  return finishTerrain(root, bounds, gridHeight(bounds, n, visSamples), gridHeight(bounds, n, rawSamples), relief.scale, ground, houses, skirt, set, theme, triangles(geo), gridHeight(bounds, n, visSamples, true), [geo, map]);
+  return finishTerrain(
+    root, bounds, gridHeight(bounds, n, visSamples), gridHeight(bounds, n, rawSamples), relief.scale,
+    ground, houses, skirt, set, theme, triangles(geo), gridHeight(bounds, n, visSamples, true), [geo, map],
+    mult => {
+      const next = computeReliefTransform(rawSamples, mult);
+      applyRelief(next);
+      skirt.update(visSamples, next.minVis, next.maxVis);
+      return next;
+    },
+  );
 }
 

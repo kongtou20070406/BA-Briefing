@@ -385,6 +385,68 @@ main:has(.rv-trail-mode) > .panel { display: none; }
 .rvp-hit strong { display: block; font-size: 12px; }
 .rvp-hit span { color: var(--soft); }
 
+/* ---------------------------------------------------------------- 折叠操作说明与键帽 */
+
+.controls-drawer {
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.02);
+  padding: 8px 10px;
+}
+.controls-drawer summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--soft);
+  letter-spacing: 0.6px;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.controls-drawer summary::-webkit-details-marker { display: none; }
+.controls-drawer summary::after {
+  content: "▾";
+  font-size: 11px;
+  color: var(--muted);
+  transition: transform 0.16s ease;
+}
+.controls-drawer[open] summary::after { transform: rotate(180deg); }
+.controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgb(255 255 255 / 0.07);
+  font-size: 11px;
+  color: var(--soft);
+}
+.controls-grid > div {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.controls-grid kbd {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: rgb(11 18 27 / 0.92);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.controls-drawer .controls-touch {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
 /* ---------------------------------------------------------------- 拖放 */
 
 .drop-overlay {

@@ -60,6 +60,7 @@ export class UnitLabels {
   private position = new Vector3();
   private requested = new Set<string>();
   private opacity = foregroundOpacity;
+  private scaleFactor = 1;
   private lastSelectedId: number | null = null;
   pulsing = false;
 
@@ -73,6 +74,11 @@ export class UnitLabels {
     this.opacity = foregroundOpacity * fraction;
     this.canvas.style.opacity = String(this.opacity);
     if (this.opacity === 0) this.hide();
+    this.invalidate();
+  }
+
+  setScale(multiplier: number) {
+    this.scaleFactor = Math.max(0.65, Math.min(1.45, multiplier));
     this.invalidate();
   }
 
@@ -179,7 +185,7 @@ export class UnitLabels {
     ctx.shadowBlur = 0;
     ctx.font = '600 11px "Segoe UI", sans-serif';
     const fits = (box: LabelRect) => box.left >= 0 && box.right <= stage.width && box.top >= 0 && box.bottom <= stage.height && !reserved.some(r => rectsIntersect(r, box));
-    const viewFactor = Math.min(1, Math.max(0.72, stage.width / 560));
+    const viewFactor = Math.min(1, Math.max(0.72, stage.width / 560)) * this.scaleFactor;
     const maxScale = labelScale * viewFactor;
     // 大视距或低俯仰角全景下启用紧凑图标模式（不画 120px 宽长英文名，改为同阵营紧凑并排编组条；悬停/选中立即展开全名）
     const compact = stage.worldPerPixel > 2.35 || (stage.tilt < 0.34 && stage.span > 2200);

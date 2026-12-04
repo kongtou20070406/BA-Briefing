@@ -3,6 +3,7 @@
 import "./style.css";
 
 import { importReplay } from "./import";
+import { unitSpecById } from "./import/unit-specs";
 import { mountReviewPanel } from "./review-panel";
 import { componentNames, damageNames, stressNames } from "./replay/unit-status";
 import { sampleTrack } from "./replay/scene";
@@ -370,6 +371,15 @@ function sync() {
   const state = card.readings;
   $("unit-hp").textContent = state?.health == null ? "—" : `${Number(state.health.toFixed(1))} / ${state.maxHealth ?? "?"}`;
   $("unit-stress").textContent = state?.stressLevel == null ? (state?.stressImmune ? "不受压制" : "—") : `${stressNames[state.stressLevel]} · ${Math.round(state.stressRatio! * 100)}%`;
+  const spec = unitObj ? unitSpecById(unitObj.unit) : undefined;
+  const specBits: string[] = [];
+  if (spec) {
+    specBits.push(`对地 ${spec.opticsGround}m`);
+    if (spec.stealth > 1) specBits.push(`隐蔽 ${spec.stealth}×`);
+    if (spec.radarLowAlt > 0) specBits.push(`雷达 ${spec.radarLowAlt}/${spec.radarHighAlt}m`);
+    if (spec.speedRoad > 0) specBits.push(`极速 ${Math.round(spec.speedRoad)}`);
+  }
+  $("unit-specs").textContent = specBits.length ? specBits.join(" · ") : "—";
   const parts = $("unit-components");
   parts.replaceChildren();
   const slots = state?.components;

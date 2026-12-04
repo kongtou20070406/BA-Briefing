@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { detectVisionAnomalies, hasLineOfSight } from "../src/analysis/visibility";
+import { detectVisionAnomalies, forestOpticalIntegral, hasLineOfSight } from "../src/analysis/visibility";
 import { extractUnitStealthMap } from "../src/integrations/batrace";
+import { FOW_CONFIG, searchUnitSpecs, unitSpecById, worldUnitsFromMeters } from "../src/import/unit-specs";
 import {
   computeVisionGrid,
   rasterizeBuildings,
@@ -39,10 +40,10 @@ describe("3D 真实点亮视野（建筑/林地/地形 256×256 逐格射线）�
     const targetIdx = (64 * size + 76) * 4;
     expect(outFlat[targetIdx]).toBeGreaterThan(155);
 
-    // 林地格应落在中间隐蔽衰减档（0 < val <= 136），区别于敞开直视区与硬遮挡盲区
+    // 林地浅层（约 35 wu 进林）应落在中间隐蔽衰减档（20 < val <= 136），林地深处（>95 wu）则被二次累积林冠完全遮断（0）
     const forested = makeGrid(size, false);
     for (let z = 60; z <= 68; z++) {
-      for (let x = 74; x <= 78; x++) forested.forests[z * size + x] = 220;
+      for (let x = 75; x <= 80; x++) forested.forests[z * size + x] = 220;
     }
     const outForest = new Uint8Array(size * size * 4);
     computeVisionGrid(forested, [
@@ -50,6 +51,8 @@ describe("3D 真实点亮视野（建筑/林地/地形 256×256 逐格射线）�
     ], outForest);
     expect(outForest[targetIdx]).toBeGreaterThan(20);
     expect(outForest[targetIdx]).toBeLessThanOrEqual(136);
+    const deepForestIdx = (64 * size + 79) * 4;
+    expect(outForest[deepForestIdx]).toBe(0);
 
     // 防空雷达单位应写入 A 通道雷达包络（独立于地面光学通道）
     const outRadar = new Uint8Array(size * size * 4);
@@ -140,5 +143,79 @@ describe("3D 真实点亮视野（建筑/林地/地形 256×256 逐格射线）�
     expect(audit.anomalies[0].cameraNearTarget).toBe(true);
     expect(audit.anomalies[0].confidence).toBe("high");
     expect(audit.byPlayer[0]).toMatchObject({ playerId: 1, highCount: 1, totalCount: 1 });
+  });
+
+  it("直升机低空贴地受林带与建筑遮挡，高空悬停可俯视越过中途森林与矮楼", () => {
+    const size = 128;
+    const grid = makeGrid(size, false);
+    // 在观察者 (x=1000) 与目标 (x=2400) 之间布置 120 wu 宽的森林带 (gx=52..56 -> x=1625..1780)
+    for (let z = 54; z <= 74; z++) {
+      for (let x = 52; x <= 56; x++) grid.forests[z * size + x] = 240;
+    }
+    const targetIdx = (64 * size + 76) * 4;
+
+    // 低飞直升机 (AGL = 16 wu) 视线贴树冠穿林，被深林耗尽光学预算
+    const outLow = new Uint8Array(size * size * 4);
+    const radLow = new Uint8Array(size * size * 4);
+    computeVisionGrid(grid, [
+      { team: "alpha", x: 1000, y: 16, z: 2000, groundOptics: 1600, radarRange: 0, air: true, selected: true },
+    ], outLow, undefined, radLow);
+
+    // 高飞直升机 (AGL = 62 wu) 大俯角越过中途 15 wu 林冠层，清楚看到林后空地目标
+    const outHigh = new Uint8Array(size * size * 4);
+    const radHigh = new Uint8Array(size * size * 4);
+    computeVisionGrid(grid, [
+      { team: "alpha", x: 1000, y: 62, z: 2000, groundOptics: 1600, radarRange: 0, air: true, selected: true },
+    ], outHigh, undefined, radHigh);
+
+    expect(outLow[targetIdx]).toBe(0);
+    expect(outHigh[targetIdx]).toBeGreaterThan(150);
+    // 选中单位双线：敞开外线 (B) 覆盖远距，隐蔽内线 (A) 仅覆盖 <= 50% 预算内
+    const nearIdx = (64 * size + 46) * 4; // ~440 wu
+    expect(outHigh[nearIdx + 2]).toBeGreaterThan(150);
+    expect(outHigh[nearIdx + 3]).toBeGreaterThan(150);
+    expect(outHigh[targetIdx + 3]).toBe(0);
+    // 闭式森林积分验证：林缘前 21 wu 近似 1x，深林 75 wu 超过 1100 wu 消耗
+    expect(forestOpticalIntegral(20)).toBe(20);
+    expect(forestOpticalIntegral(75)).toBeGreaterThan(1100);
+  });
+
+  it("双阵营防空雷达在独立通道 R/G 中完全分离，不互相串色", () => {
+    const size = 128;
+    const flat = makeGrid(size, false);
+    const optOut = new Uint8Array(size * size * 4);
+    const radOut = new Uint8Array(size * size * 4);
+    computeVisionGrid(flat, [
+      { team: "alpha", x: 900, y: 3, z: 2000, groundOptics: 700, radarRange: 1800, air: false },
+      { team: "bravo", x: 3100, y: 3, z: 2000, groundOptics: 700, radarRange: 1800, air: false },
+    ], optOut, undefined, radOut);
+
+    const alphaOnlyIdx = (64 * size + 16) * 4; // x≈500, 仅 Alpha 雷达覆盖
+    const bravoOnlyIdx = (64 * size + 112) * 4; // x≈3500, 仅 Bravo 雷达覆盖
+    const overlapIdx = (64 * size + 64) * 4; // x=2000, 双方雷达重叠
+
+    expect(radOut[alphaOnlyIdx]).toBeGreaterThan(150);
+    expect(radOut[alphaOnlyIdx + 1]).toBe(0);
+    expect(radOut[bravoOnlyIdx]).toBe(0);
+    expect(radOut[bravoOnlyIdx + 1]).toBeGreaterThan(150);
+    expect(radOut[overlapIdx]).toBeGreaterThan(150);
+    expect(radOut[overlapIdx + 1]).toBeGreaterThan(150);
+  });
+
+  it("内置全兵种游戏参数表提供精确三档光学、隐蔽、防空雷达与 1 wu = 2 UI m 换算", () => {
+    expect(FOW_CONFIG.worldToDisplayScale).toBe(2);
+    expect(FOW_CONFIG.forest.heightWu).toBe(15);
+    const termit = unitSpecById(632);
+    expect(termit?.name).toBe("MDP-01 Termit");
+    expect(termit?.stealth).toBe(2.5);
+    expect(worldUnitsFromMeters(termit!.opticsGround)).toBe(1100);
+
+    const patriot = unitSpecById(163);
+    expect(patriot?.isAirDefenseRadar).toBe(true);
+    expect(patriot?.radarHighAlt).toBeGreaterThanOrEqual(7000);
+
+    const snipers = searchUnitSpecs("Sniper", 5);
+    expect(snipers.length).toBeGreaterThan(0);
+    expect(snipers[0].stealth).toBeGreaterThanOrEqual(2.5);
   });
 });

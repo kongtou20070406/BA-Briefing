@@ -94,9 +94,18 @@
             </section>
 
             <section aria-labelledby="controls-title" class="controls">
-              <h2 id="controls-title">操作说明</h2>
-              <p class="controls-desktop">桌面：左键拖动旋转，中键/右键或 Shift 拖动平移，滚轮缩放。空格播放暂停，← → 前后五秒，F1 隐藏界面。</p>
-              <p class="controls-touch">触屏：单指拖动平移（右上角可切换旋转），双指捏合缩放、双指滑动调视角，轻触单位查看详情；点时间轴红柱展开该时段击毁列表。</p>
+              <details class="controls-drawer">
+                <summary id="controls-title">操作说明 · 快捷键与手势</summary>
+                <div class="controls-grid">
+                  <div><kbd>左键拖动</kbd><span>旋转视角</span></div>
+                  <div><kbd>右键</kbd> / <kbd>Shift</kbd><span>平移沙盘</span></div>
+                  <div><kbd>滚轮</kbd><span>以指针缩放</span></div>
+                  <div><kbd>空格</kbd><span>播放 / 暂停</span></div>
+                  <div><kbd>←</kbd> <kbd>→</kbd><span>快退 / 快进 5 秒</span></div>
+                  <div><kbd>F1</kbd><span>隐藏 / 显示界面</span></div>
+                </div>
+                <p class="controls-touch">触屏：单指拖动平移（右上角切换旋转），双指捏合缩放与调俯角，轻触单位查详情，点红柱展开击毁列表。</p>
+              </details>
             </section>
           </div>
 
@@ -114,7 +123,7 @@
                   </div>
                 </div>
                 <dl><dt>兵种</dt><dd id="unit-kind"></dd><dt>造价</dt><dd id="unit-cost"></dd><dt>实例编号</dt><dd id="unit-id"></dd><dt>状态</dt><dd id="unit-life"></dd>
-                  <dt>血量</dt><dd id="unit-hp"></dd><dt>压制</dt><dd id="unit-stress"></dd><dt>部件</dt><dd id="unit-components"></dd>
+                  <dt>血量</dt><dd id="unit-hp"></dd><dt>压制</dt><dd id="unit-stress"></dd><dt>传感器</dt><dd id="unit-specs"></dd><dt>部件</dt><dd id="unit-components"></dd>
                   <dt>战报明细</dt><dd id="unit-extra"></dd></dl>
               </div>
             </section>

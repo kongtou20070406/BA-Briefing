@@ -99,21 +99,71 @@ const html = <K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
   return node;
 };
 
-function percentOption(label: string, initial: number, onInput: (fraction: number) => void) {
-  const row = html("label", "rv-option-row", label);
-  const slider = html("input");
-  Object.assign(slider, { type: "range", min: "0", max: "100", step: "1", value: String(initial) });
-  slider.setAttribute("aria-label", label);
-  const amount = html("span", "rv-amount", initial + "%");
-  slider.setAttribute("aria-valuetext", amount.textContent!);
-  slider.oninput = () => {
-    amount.textContent = slider.value + "%";
-    slider.setAttribute("aria-valuetext", amount.textContent);
-    onInput(slider.valueAsNumber / 100);
+interface RangeOptionConfig {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  initial: number;
+  format: (value: number) => string;
+  onInput: (value: number) => void;
+}
+
+function rangeOption(cfg: RangeOptionConfig) {
+  const row = html("label", "rv-slider-row");
+  const head = html("span", "rv-slider-label", cfg.label);
+  const slider = html("input", "rv-slider");
+  Object.assign(slider, {
+    type: "range",
+    min: String(cfg.min),
+    max: String(cfg.max),
+    step: String(cfg.step),
+    value: String(cfg.initial),
+  });
+  slider.setAttribute("aria-label", cfg.label);
+  const amount = html("span", "rv-amount", cfg.format(cfg.initial));
+  const syncTrack = (v: number) => {
+    const pct = ((v - cfg.min) / Math.max(1e-6, cfg.max - cfg.min)) * 100;
+    slider.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`);
+    const text = cfg.format(v);
+    amount.textContent = text;
+    slider.setAttribute("aria-valuetext", text);
   };
-  row.append(slider, amount);
+  syncTrack(cfg.initial);
+  slider.oninput = () => {
+    const v = slider.valueAsNumber;
+    syncTrack(v);
+    cfg.onInput(v);
+  };
+  row.append(head, slider, amount);
   return row;
 }
+
+function percentOption(label: string, initial: number, onInput: (fraction: number) => void, zeroText?: string) {
+  return rangeOption({
+    label,
+    min: 0,
+    max: 100,
+    step: 1,
+    initial,
+    format: v => (zeroText && v <= 0 ? zeroText : `${Math.round(v)}%`),
+    onInput: v => onInput(v / 100),
+  });
+}
+
+function switchOption(label: string, initial: boolean, onChange: (checked: boolean) => void) {
+  const row = html("label", "rv-switch-row");
+  const text = html("span", "rv-opt-label", label);
+  const box = html("input", "rv-switch");
+  box.type = "checkbox";
+  box.checked = initial;
+  box.onchange = () => onChange(box.checked);
+  row.append(text, box);
+  return { row, input: box };
+}
+
+const PLAY_ICON_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.8a.65.65 0 0 1 .98-.56l8.2 5.2a.65.65 0 0 1 0 1.12l-8.2 5.2a.65.65 0 0 1-.98-.56V2.8Z"/></svg>';
+const PAUSE_ICON_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.6" width="3.2" height="10.8" rx="0.9"/><rect x="9.3" y="2.6" width="3.2" height="10.8" rx="0.9"/></svg>';
 
 export class ReplayViewer {
   readonly root: HTMLDivElement;
@@ -161,6 +211,11 @@ export class ReplayViewer {
   private visionSegments: { value: VisionMode; button: HTMLButtonElement }[] = [];
   private unitLabelsSub: HTMLElement | null = null;
   private captionsSub: HTMLElement | null = null;
+  private visionSub: HTMLElement | null = null;
+  private reliefMultiplier = 1.0;
+  private shadowStrength = 1.0;
+  private showGrid = true;
+  private showContours = true;
   private follow: UnitFollow | null = null;
   private zoneTags: HTMLSpanElement[] = [];
   private flickerTimer = 0;
@@ -168,6 +223,7 @@ export class ReplayViewer {
   private disposers: (() => void)[] = [];
   private clearDeathBars?: () => void;
   private layerInputs = new Map<keyof ViewerLayers, HTMLInputElement>();
+  private layerChips = new Map<keyof ViewerLayers, HTMLButtonElement>();
   private el: {
     scene: HTMLDivElement; labels: HTMLDivElement; hover: HTMLDivElement; kicker: HTMLParagraphElement; title: HTMLDivElement;
     note: HTMLSpanElement; legend: HTMLDivElement; caption: HTMLCanvasElement;
@@ -225,8 +281,10 @@ export class ReplayViewer {
     scene.append(stageHost, labels, titleBox, footer, empty, this.quickTools());
 
     const transport = html("div", "rv-transport");
-    const play = html("button", "rv-play", "▶");
+    const play = html("button", "rv-play");
     play.type = "button";
+    play.dataset.state = "paused";
+    play.innerHTML = PLAY_ICON_SVG;
     play.setAttribute("aria-label", "播放");
     const time = html("time", "rv-clock", "00:00");
     const end = html("span", "rv-end", "/ 00:00");
@@ -258,7 +316,6 @@ export class ReplayViewer {
     timelineResize.observe(pins);
     this.disposers.push(() => timelineResize.disconnect());
     this.stage = new ReplayStage(stageHost, this.theme);
-    this.mountOptions();
     const ratio = this.stage.pixelRatio;
     this.units = new UnitLayer(this.stage.scene, this.theme, ratio);
     this.trails = new TrailLayer(this.stage.scene, 60000);
@@ -267,6 +324,7 @@ export class ReplayViewer {
     this.zones = new ObjectiveLayer(this.stage.scene, this.theme);
     this.supplies = new SupplyLayer(this.stage.scene);
     this.vision = new VisionOverlay(this.stage.scene, this.theme);
+    this.mountOptions();
 
     this.stage.onFrame = now => this.frame(now);
     this.stage.afterFrame = () => this.updateTransport();
@@ -472,6 +530,9 @@ export class ReplayViewer {
     this.map = map;
     this.terrain = map?.terrain ?? flatTerrain(this.units.light, this.theme, scene);
     this.terrain.setTheme(this.theme);
+    if (Math.abs(this.reliefMultiplier - 1.0) > 0.01) this.terrain.setReliefMultiplier?.(this.reliefMultiplier);
+    this.terrain.setShadowStrength?.(this.shadowStrength);
+    this.terrain.setOverlays?.({ grid: this.showGrid, contours: this.showContours });
     this.stage.scene.add(this.terrain.root);
     this.vision.setTerrain(this.terrain);
   }
@@ -489,6 +550,8 @@ export class ReplayViewer {
     this.layers[key] = on;
     const input = this.layerInputs.get(key);
     if (input) input.checked = on;
+    const chip = this.layerChips.get(key);
+    if (chip) chip.setAttribute("aria-pressed", String(on));
     if (key === "unitLabels") {
       this.unitLabelsButton.setAttribute("aria-pressed", String(on));
       this.syncSubControls(this.unitLabelsSub, on);
@@ -508,6 +571,36 @@ export class ReplayViewer {
     this.stage.invalidate();
   }
 
+  private setReliefMultiplier(mult: number) {
+    this.reliefMultiplier = mult;
+    if (this.terrain) {
+      this.terrain.setReliefMultiplier?.(mult);
+      this.vision.syncTerrainHeights(this.terrain);
+      this.stage.invalidate();
+    }
+  }
+
+  private applyCameraPreset(preset: "objectives" | "wide" | "cinematic") {
+    if (!this.terrain) return;
+    if (preset === "objectives") {
+      this.stage.tilt = 0.80;
+      this.frameObjectives();
+      return;
+    }
+    if (preset === "wide") {
+      this.stage.tilt = 0.86;
+      const b = this.terrain.bounds;
+      const cy = this.terrain.height((b.xmin + b.xmax) / 2, (b.zmin + b.zmax) / 2);
+      this.stage.fit(b, cy, 1.06);
+      return;
+    }
+    // 低空电影斜视：切入透视投影、低俯仰角，充分展示立体地形起伏、建筑软阴影与光影纵深
+    this.setProjectionMode("perspective");
+    this.stage.tilt = 0.36;
+    this.stage.span = Math.min(this.stage.span, 2400);
+    this.stage.invalidate();
+  }
+
   private syncSubControls(container: HTMLElement | null, enabled: boolean) {
     if (!container) return;
     container.classList.toggle("is-disabled", !enabled);
@@ -518,23 +611,43 @@ export class ReplayViewer {
 
   private mountOptions() {
     const panel = html("div", "rv-options");
-    const group = (title: string) => {
-      const fs = html("fieldset", "rv-opt-group");
-      fs.append(html("legend", "", title));
-      return fs;
+    const group = (title: string, badge?: string) => {
+      const card = html("section", "rv-opt-group");
+      const head = html("div", "rv-opt-head");
+      head.append(html("span", "rv-opt-title", title));
+      if (badge) head.append(html("span", "rv-opt-badge", badge));
+      card.append(head);
+      return card;
     };
-    const layerOption = (key: keyof ViewerLayers, label: string) => {
-      const row = html("label", "rv-opt-check");
-      const box = html("input");
-      box.type = "checkbox";
-      box.checked = this.layers[key];
-      box.onchange = () => this.setLayer(key, box.checked);
-      this.layerInputs.set(key, box);
-      row.append(box, label);
+    const layerSwitch = (key: keyof ViewerLayers, label: string) => {
+      const { row, input } = switchOption(label, this.layers[key], checked => this.setLayer(key, checked));
+      this.layerInputs.set(key, input);
       return row;
     };
+    const layerChip = (key: keyof ViewerLayers, label: string) => {
+      const btn = html("button", "rv-chip-toggle");
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(this.layers[key]));
+      btn.append(html("i", "rv-chip-dot"), html("span", "", label));
+      btn.onclick = () => this.setLayer(key, !this.layers[key]);
+      this.layerChips.set(key, btn);
+      return btn;
+    };
+    const localChip = (label: string, initial: boolean, onToggle: (on: boolean) => void) => {
+      let state = initial;
+      const btn = html("button", "rv-chip-toggle");
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(state));
+      btn.append(html("i", "rv-chip-dot"), html("span", "", label));
+      btn.onclick = () => {
+        state = !state;
+        btn.setAttribute("aria-pressed", String(state));
+        onToggle(state);
+      };
+      return btn;
+    };
 
-    // 1. 画面与镜头：投影分段切换 + 景深 + 单位跟随
+    // 1. 画面与镜头：投影分段切换 + 快捷机位 + 立体地形起伏 + 光影阴影 + 景深 + 跟随
     const cameraGroup = group("画面与镜头");
     const projRow = html("div", "rv-option-row");
     projRow.append(html("span", "rv-opt-label", "投影方式"));
@@ -551,28 +664,89 @@ export class ReplayViewer {
       this.projectionSegments.push({ value, button: btn });
     }
     projRow.append(seg);
+
+    const camRow = html("div", "rv-option-row");
+    camRow.append(html("span", "rv-opt-label", "快捷机位"));
+    const camPresets = html("div", "rv-preset-bar");
+    for (const [preset, text, tip] of [
+      ["objectives", "目标区", "框选全部争夺目标区"],
+      ["wide", "全景", "缩放至整张地图全景"],
+      ["cinematic", "低空斜视", "切换透视低俯角立体沙盘机位"],
+    ] as const) {
+      const btn = html("button", "rv-preset-btn", text);
+      btn.type = "button";
+      btn.title = tip;
+      btn.onclick = () => this.applyCameraPreset(preset);
+      camPresets.append(btn);
+    }
+    camRow.append(camPresets);
+
+    const reliefSlider = rangeOption({
+      label: "地形起伏",
+      min: 0,
+      max: 2.0,
+      step: 0.1,
+      initial: this.reliefMultiplier,
+      format: v => (v <= 0.05 ? "真实 1×" : `${v.toFixed(1)}×`),
+      onInput: v => this.setReliefMultiplier(v),
+    });
+
+    const shadowRow = switchOption("山体与建筑光影", this.shadowStrength > 0.5, on => {
+      this.shadowStrength = on ? 1 : 0;
+      this.terrain?.setShadowStrength?.(this.shadowStrength);
+      this.stage.invalidate();
+    }).row;
+
     cameraGroup.append(
       projRow,
-      percentOption("景深", 0, value => this.stage.setDepthOfField(value)),
-      layerOption("focus", "聚焦并跟随选中单位"),
+      camRow,
+      reliefSlider,
+      shadowRow,
+      percentOption("景深虚化", 0, value => this.stage.setDepthOfField(value), "关"),
+      layerSwitch("focus", "聚焦并跟随选中单位"),
     );
 
-    // 2. 真实兵牌：默认开启，重叠智能避让内置常开，子项不透明度随主开关联动
+    // 2. 真实兵牌：主开关 + 不透明度 + 兵牌尺寸缩放
     const badgeGroup = group("真实兵牌");
     const badgeSub = html("div", "rv-opt-sub");
-    badgeSub.append(percentOption("兵牌不透明度", 100, value => this.badges.setOpacity(value)));
+    badgeSub.append(
+      percentOption("兵牌不透明度", 100, value => this.badges.setOpacity(value)),
+      rangeOption({
+        label: "兵牌大小",
+        min: 70,
+        max: 135,
+        step: 5,
+        initial: 100,
+        format: v => `${Math.round(v)}%`,
+        onInput: v => this.badges.setScale(v / 100),
+      }),
+    );
     this.unitLabelsSub = badgeSub;
     this.syncSubControls(badgeSub, this.layers.unitLabels);
-    badgeGroup.append(layerOption("unitLabels", "显示游戏单位兵牌"), badgeSub);
+    badgeGroup.append(layerSwitch("unitLabels", "显示游戏单位兵牌"), badgeSub);
 
-    // 3. 战场图层：2×2 紧凑开关网格 + 3D 阵营视野覆盖层切换
-    const layersGroup = group("战场图层");
+    // 3. 战场图层与战术视野：2×3 紧凑开关胶囊 + 阵营视野与双色雷达子面板 + 清晰图例
+    const layersGroup = group("战场图层与视野");
     const layersGrid = html("div", "rv-opt-grid");
     for (const [key, label] of [["trails", "近期轨迹"], ["shots", "射弹与开火"], ["pads", "脚下光斑"], ["supplies", "显示补给"]] as const) {
-      layersGrid.append(layerOption(key, label));
+      layersGrid.append(layerChip(key, label));
     }
+    layersGrid.append(
+      localChip("战术网格", this.showGrid, on => {
+        this.showGrid = on;
+        this.terrain?.setOverlays?.({ grid: on });
+        this.stage.invalidate();
+      }),
+      localChip("等高线", this.showContours, on => {
+        this.showContours = on;
+        this.terrain?.setOverlays?.({ contours: on });
+        this.stage.invalidate();
+      }),
+    );
+
     const visRow = html("div", "rv-opt-stack");
-    visRow.append(html("span", "rv-opt-label", "阵营视野叠加（防盲射核查）"));
+    const visHead = html("div", "rv-option-row");
+    visHead.append(html("span", "rv-opt-label", "阵营视野与雷达"), html("span", "rv-opt-hint", "3D 真实通视"));
     const visSeg = html("div", "rv-segmented rv-seg-4");
     visSeg.setAttribute("role", "group");
     visSeg.setAttribute("aria-label", "阵营视野叠加模式");
@@ -580,12 +754,39 @@ export class ReplayViewer {
     for (const [value, text] of [["off", "关"], ["alpha", "Alpha"], ["bravo", "Bravo"], ["both", "双方"]] as const) {
       const btn = html("button", "", text);
       btn.type = "button";
+      btn.dataset.mode = value;
       btn.setAttribute("aria-pressed", String(this.vision?.currentMode === value || (!this.vision && value === "off")));
       btn.onclick = () => this.setVisionOverlay(value);
       visSeg.append(btn);
       this.visionSegments.push({ value, button: btn });
     }
-    visRow.append(visSeg);
+
+    const visSub = html("div", "rv-opt-sub");
+    const radarSwitch = switchOption("防空雷达包络", this.vision.radarVisible, on => {
+      this.vision.setShowRadar(on);
+      this.stage.invalidate();
+    }).row;
+    const spotSwitch = switchOption("点亮连线与锁定环", this.vision.spotIndicatorsVisible, on => {
+      this.vision.setShowSpotIndicators(on);
+      this.stage.invalidate();
+    }).row;
+    const legend = html("div", "rv-vis-legend");
+    for (const [cls, text] of [
+      ["sw-a-opt", "Alpha 光学"],
+      ["sw-b-opt", "Bravo 光学"],
+      ["sw-a-rad", "Alpha 雷达"],
+      ["sw-b-rad", "Bravo 雷达"],
+      ["sw-sel", "选中双线"],
+    ] as const) {
+      const item = html("span", "rv-vis-swatch");
+      item.append(html("i", cls), text);
+      legend.append(item);
+    }
+    visSub.append(radarSwitch, spotSwitch, legend);
+    this.visionSub = visSub;
+    this.syncSubControls(visSub, this.vision.currentMode !== "off");
+
+    visRow.append(visHead, visSeg, visSub);
     layersGroup.append(layersGrid, visRow);
 
     // 4. 击毁报幕：主开关 + 缩进尺寸/不透明度子项
@@ -594,7 +795,7 @@ export class ReplayViewer {
     capSub.append(this.captionControl("sizePercent", "报幕大小"), this.captionControl("opacityPercent", "报幕不透明度"));
     this.captionsSub = capSub;
     this.syncSubControls(capSub, this.layers.captions);
-    captionGroup.append(layerOption("captions", "显示击毁报幕"), capSub);
+    captionGroup.append(layerSwitch("captions", "显示击毁报幕"), capSub);
 
     panel.append(cameraGroup, badgeGroup, layersGroup, captionGroup);
 
@@ -851,6 +1052,7 @@ export class ReplayViewer {
     for (const seg of this.visionSegments) {
       seg.button.setAttribute("aria-pressed", String(seg.value === mode));
     }
+    this.syncSubControls(this.visionSub, mode !== "off");
     this.visionButton.setAttribute("aria-pressed", String(mode !== "off"));
     this.visionButton.textContent = mode === "alpha" ? "视野:A" : mode === "bravo" ? "视野:B" : mode === "both" ? "视野:双" : "视野";
     this.stage.invalidate();
@@ -1346,7 +1548,11 @@ export class ReplayViewer {
     if (document.activeElement !== seek) seek.value = String(this.t);
     const duration = this.match?.scene.duration ?? 0;
     seek.style.setProperty("--pct", `${duration ? this.t / duration * 100 : 0}%`);
-    play.textContent = this.playing ? "Ⅱ" : "▶";
+    const playState = this.playing ? "playing" : "paused";
+    if (play.dataset.state !== playState) {
+      play.dataset.state = playState;
+      play.innerHTML = this.playing ? PAUSE_ICON_SVG : PLAY_ICON_SVG;
+    }
     play.setAttribute("aria-label", this.playing ? "暂停" : "播放");
     play.disabled = !this.match;
     seek.disabled = !this.match;
