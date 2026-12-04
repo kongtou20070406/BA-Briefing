@@ -144,9 +144,44 @@ export interface ReplayViewContext {
   selectedUnitId: number | null;
   focus: [number, number, number];
   span: number;
+  playing?: boolean;
+  speed?: number;
+  projection?: "orthographic" | "perspective";
+  themeId?: string;
+  layers?: {
+    unitLabels: boolean;
+    trails: boolean;
+    shots: boolean;
+    pads: boolean;
+    supplies: boolean;
+    focus: boolean;
+    captions: boolean;
+  };
+}
+
+export interface ReplayPlaybackCommand {
+  playing?: boolean;
+  speed?: number;
+  seek?: number;
+}
+
+export interface ReplayDisplayCommand {
+  projection?: "orthographic" | "perspective";
+  themeId?: string;
+  view?: "local" | "wide" | "top" | "objectives";
+  unitLabels?: boolean;
+  trails?: boolean;
+  shots?: boolean;
+  pads?: boolean;
+  supplies?: boolean;
+  focus?: boolean;
+  captions?: boolean;
 }
 
 export interface ReplayControlBridge {
   jumpTo(target: ReplayJumpTarget): void;
   getContext(): ReplayViewContext;
+  setPlayback?(command: ReplayPlaybackCommand): void;
+  selectUnit?(unitId: number | null, follow?: boolean): void;
+  setDisplay?(command: ReplayDisplayCommand): void;
 }

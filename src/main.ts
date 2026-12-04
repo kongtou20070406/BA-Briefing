@@ -17,6 +17,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const EMPTY = "把游戏的回放文件（ru_fight_<比赛编号>.replay.zip）拖进页面，或在右侧选择。\n文件只在浏览器里解析，不会上传。";
 const THEME_KEY = "ba-replay.theme";
 
+let applyThemeById: ((id: string) => void) | null = null;
 const initialTheme = replayThemes.find(t => t.id === localStorage.getItem(THEME_KEY)) ?? replayThemes[0];
 const viewer = new ReplayViewer($("viewer"), {
   maps: `${import.meta.env.BASE_URL}maps/`,
@@ -26,6 +27,7 @@ const viewer = new ReplayViewer($("viewer"), {
   trailFilePrefix: "BA-Briefing",
   emptyText: EMPTY,
   globalKeys: true,
+  onThemeRequest: id => applyThemeById?.(id),
 });
 
 const previewParams = new URLSearchParams(location.search);
@@ -89,13 +91,15 @@ const themeSelect = $<HTMLSelectElement>("theme");
 const useColors = mountLegendEditor(viewer, initialTheme, sync);
 for (const t of replayThemes) themeSelect.add(new Option(t.label, t.id));
 themeSelect.value = localStorage.getItem(THEME_KEY) ?? replayThemes[0].id;
-themeSelect.onchange = () => {
-  const theme = replayThemes.find(t => t.id === themeSelect.value);
+applyThemeById = (id: string) => {
+  const theme = replayThemes.find(t => t.id === id);
   if (!theme) return;
+  themeSelect.value = theme.id;
   useColors(theme);
   void gallery?.then(g => g.setTheme(theme));
   localStorage.setItem(THEME_KEY, theme.id);
 };
+themeSelect.onchange = () => applyThemeById?.(themeSelect.value);
 
 // ---------------------------------------------------------------- 单位模型图鉴
 

@@ -8,7 +8,13 @@ import { soundEvents, type Cue } from "./sound-events";
 
 import { DataTexture, Mesh, RGBAFormat, SRGBColorSpace, Vector3, type Material } from "three";
 
-import type { ReplayControlBridge, ReplayJumpTarget, ReplayViewContext } from "../analysis/schema";
+import type {
+  ReplayControlBridge,
+  ReplayDisplayCommand,
+  ReplayJumpTarget,
+  ReplayPlaybackCommand,
+  ReplayViewContext,
+} from "../analysis/schema";
 import { EffectLayer } from "./effects";
 import { findMap, loadMapIndex, loadReplayMap, matchZones, type MapEntry, type ReplayMap } from "./maps";
 import { projectileModelKinds, unitModel } from "./models";
@@ -43,6 +49,8 @@ export interface ViewerOptions {
   /** 网页把选项常驻侧栏；嵌入战报时默认收在画面右上角。 */
   optionsHost?: HTMLElement;
   trailFilePrefix?: string;
+  /** 当外部控制器（如 AI 辅助操控）请求切换主题时由宿主同步执行。 */
+  onThemeRequest?: (themeId: string) => void;
 }
 
 export interface ViewerPalette {
@@ -52,7 +60,7 @@ export interface ViewerPalette {
   stylesFor(players: ReplayScene["players"]): Map<number, PlayerStyle>;
 }
 
-export type ViewerLayers = MatchOptions & { pads: boolean; supplies: boolean; focus: boolean; captions: boolean; unitLabels: boolean; autoHideLabels: boolean };
+export type ViewerLayers = MatchOptions & { pads: boolean; supplies: boolean; focus: boolean; captions: boolean; unitLabels: boolean };
 export type ViewName = "local" | "wide" | "top";
 
 export interface UnitCard {
@@ -108,7 +116,7 @@ function percentOption(label: string, initial: number, onInput: (fraction: numbe
 export class ReplayViewer {
   readonly root: HTMLDivElement;
   readonly stage: ReplayStage;
-  readonly layers: ViewerLayers = { pads: true, supplies: true, trails: true, shots: true, bullets: true, cover: true, garrison: true, focus: true, captions: true, unitLabels: false, autoHideLabels: false };
+  readonly layers: ViewerLayers = { pads: true, supplies: true, trails: true, shots: true, bullets: true, cover: true, garrison: true, focus: true, captions: true, unitLabels: true };
   /** 观察者、选中单位或载入的对局变化时调用。 */
   onChange: (() => void) | null = null;
 
@@ -145,7 +153,9 @@ export class ReplayViewer {
   private touchPan = true;
   private readonly unitLabelsButton = html("button", "", "兵牌");
   private readonly projectionButton = html("button", "", "正交");
-  private projectionSelect: HTMLSelectElement | null = null;
+  private projectionSegments: { value: Projection; button: HTMLButtonElement }[] = [];
+  private unitLabelsSub: HTMLElement | null = null;
+  private captionsSub: HTMLElement | null = null;
   private follow: UnitFollow | null = null;
   private zoneTags: HTMLSpanElement[] = [];
   private flickerTimer = 0;
@@ -458,13 +468,16 @@ export class ReplayViewer {
     if (input) input.checked = on;
     if (key === "unitLabels") {
       this.unitLabelsButton.setAttribute("aria-pressed", String(on));
+      this.syncSubControls(this.unitLabelsSub, on);
       if (!on) this.badges.hide();
+    }
+    if (key === "captions") {
+      this.syncSubControls(this.captionsSub, on);
     }
     if (key === "supplies" && !on) {
       this.badges.hide();
       if (this.match?.scene.supplies.some(s => s.id === this.selected)) this.select(null);
     }
-    if (key === "autoHideLabels") this.badges.autoHide = on;
     if (key === "focus") {
       if (on && this.selected !== null) this.startFollowing(this.selected);
       if (!on) this.stopFollowing();
@@ -472,10 +485,23 @@ export class ReplayViewer {
     this.stage.invalidate();
   }
 
+  private syncSubControls(container: HTMLElement | null, enabled: boolean) {
+    if (!container) return;
+    container.classList.toggle("is-disabled", !enabled);
+    for (const input of container.querySelectorAll<HTMLInputElement>("input")) {
+      input.disabled = !enabled;
+    }
+  }
+
   private mountOptions() {
     const panel = html("div", "rv-options");
+    const group = (title: string) => {
+      const fs = html("fieldset", "rv-opt-group");
+      fs.append(html("legend", "", title));
+      return fs;
+    };
     const layerOption = (key: keyof ViewerLayers, label: string) => {
-      const row = html("label");
+      const row = html("label", "rv-opt-check");
       const box = html("input");
       box.type = "checkbox";
       box.checked = this.layers[key];
@@ -484,19 +510,55 @@ export class ReplayViewer {
       row.append(box, label);
       return row;
     };
-    for (const [key, label] of [["pads", "脚下光斑"], ["supplies", "显示补给"], ["trails", "近期轨迹"], ["shots", "射弹与开火"], ["focus", "聚焦并跟随选中单位"], ["captions", "击毁报幕"]] as const) {
-      panel.append(layerOption(key, label));
+
+    // 1. 画面与镜头：投影分段切换 + 景深 + 单位跟随
+    const cameraGroup = group("画面与镜头");
+    const projRow = html("div", "rv-option-row");
+    projRow.append(html("span", "rv-opt-label", "投影方式"));
+    const seg = html("div", "rv-segmented");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "投影方式");
+    this.projectionSegments = [];
+    for (const [value, text] of [["orthographic", "正交"], ["perspective", "透视"]] as const) {
+      const btn = html("button", "", text);
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(this.stage.currentProjection === value));
+      btn.onclick = () => this.setProjectionMode(value);
+      seg.append(btn);
+      this.projectionSegments.push({ value, button: btn });
     }
-    panel.append(this.captionControl("sizePercent", "报幕大小"), this.captionControl("opacityPercent", "报幕不透明度"));
-    const projection = html("select");
-    projection.append(new Option("正交", "orthographic"), new Option("透视", "perspective"));
-    projection.onchange = () => this.setProjectionMode(projection.value as Projection);
-    this.projectionSelect = projection;
-    const projectionRow = html("label", "rv-option-row", "投影方式");
-    projectionRow.append(projection);
-    panel.append(projectionRow, percentOption("景深", 0, value => this.stage.setDepthOfField(value)));
-    panel.append(layerOption("unitLabels", "游戏单位标签"), layerOption("autoHideLabels", "自动隐藏重叠标签"),
-      percentOption("标签不透明度", 100, value => this.badges.setOpacity(value)));
+    projRow.append(seg);
+    cameraGroup.append(
+      projRow,
+      percentOption("景深", 0, value => this.stage.setDepthOfField(value)),
+      layerOption("focus", "聚焦并跟随选中单位"),
+    );
+
+    // 2. 真实兵牌：默认开启，重叠智能避让内置常开，子项不透明度随主开关联动
+    const badgeGroup = group("真实兵牌");
+    const badgeSub = html("div", "rv-opt-sub");
+    badgeSub.append(percentOption("兵牌不透明度", 100, value => this.badges.setOpacity(value)));
+    this.unitLabelsSub = badgeSub;
+    this.syncSubControls(badgeSub, this.layers.unitLabels);
+    badgeGroup.append(layerOption("unitLabels", "显示游戏单位兵牌"), badgeSub);
+
+    // 3. 战场图层：2×2 紧凑开关网格
+    const layersGroup = group("战场图层");
+    const layersGrid = html("div", "rv-opt-grid");
+    for (const [key, label] of [["trails", "近期轨迹"], ["shots", "射弹与开火"], ["pads", "脚下光斑"], ["supplies", "显示补给"]] as const) {
+      layersGrid.append(layerOption(key, label));
+    }
+    layersGroup.append(layersGrid);
+
+    // 4. 击毁报幕：主开关 + 缩进尺寸/不透明度子项
+    const captionGroup = group("击毁报幕");
+    const capSub = html("div", "rv-opt-sub");
+    capSub.append(this.captionControl("sizePercent", "报幕大小"), this.captionControl("opacityPercent", "报幕不透明度"));
+    this.captionsSub = capSub;
+    this.syncSubControls(capSub, this.layers.captions);
+    captionGroup.append(layerOption("captions", "显示击毁报幕"), capSub);
+
+    panel.append(cameraGroup, badgeGroup, layersGroup, captionGroup);
 
     if (this.options.optionsHost) {
       this.options.optionsHost.append(panel);
@@ -692,8 +754,14 @@ export class ReplayViewer {
     const tools = html("div", "rv-quick-tools");
     tools.setAttribute("role", "group");
     tools.setAttribute("aria-label", "回放画面快捷操作");
+    const sep = (extra = "") => {
+      const s = html("span", extra ? `rv-qt-sep ${extra}` : "rv-qt-sep");
+      s.setAttribute("aria-hidden", "true");
+      return s;
+    };
     const labels = this.unitLabelsButton;
     labels.type = "button";
+    labels.title = "开关游戏单位兵牌";
     labels.setAttribute("aria-pressed", String(this.layers.unitLabels));
     labels.onclick = () => this.setLayer("unitLabels", !this.layers.unitLabels);
     const proj = this.projectionButton;
@@ -701,7 +769,7 @@ export class ReplayViewer {
     proj.title = "切换正交 / 透视投影";
     proj.setAttribute("aria-pressed", String(this.stage.currentProjection === "perspective"));
     proj.onclick = () => this.setProjectionMode(this.stage.currentProjection === "perspective" ? "orthographic" : "perspective");
-    const drag = html("button", "", "平移");
+    const drag = html("button", "rv-qt-touch", "平移");
     drag.type = "button";
     const updateDrag = () => {
       drag.textContent = this.touchPan ? "平移" : "旋转";
@@ -720,16 +788,21 @@ export class ReplayViewer {
       this.stopFollowing();
       this.stage.zoomAt(factor);
     };
-    tools.append(labels, proj, drag,
+    tools.append(
+      labels, proj, sep(),
+      drag, sep("rv-qt-touch-sep"),
       button("+", "放大", () => zoom(0.75)),
       button("−", "缩小", () => zoom(1 / 0.75)),
-      button("全图", "查看全图", () => this.frameObjectives()));
+      button("全图", "查看全图", () => this.frameObjectives()),
+    );
     return tools;
   }
 
   private setProjectionMode(projection: Projection) {
     this.stage.setProjection(projection);
-    if (this.projectionSelect) this.projectionSelect.value = projection;
+    for (const seg of this.projectionSegments) {
+      seg.button.setAttribute("aria-pressed", String(seg.value === projection));
+    }
     const isPersp = projection === "perspective";
     this.projectionButton.setAttribute("aria-pressed", String(isPersp));
     this.projectionButton.textContent = isPersp ? "透视" : "正交";
@@ -849,7 +922,7 @@ export class ReplayViewer {
     return {
       jumpTo: (target: ReplayJumpTarget) => {
         this.seek(target.t);
-        if (target.pause) this.setPlaying(false);
+        if (target.pause !== undefined) this.setPlaying(!target.pause);
         if (target.x !== undefined && target.z !== undefined) {
           this.stopFollowing();
           const y = this.terrain?.height(target.x, target.z) ?? 0;
@@ -859,6 +932,27 @@ export class ReplayViewer {
         if (target.unitId !== undefined) this.select(target.unitId);
         this.stage.invalidate();
       },
+      setPlayback: (command: ReplayPlaybackCommand) => {
+        if (command.seek !== undefined) this.seek(command.seek);
+        if (command.speed !== undefined) {
+          const clamped = SPEEDS.reduce((best, s) => Math.abs(s - command.speed!) < Math.abs(best - command.speed!) ? s : best, SPEEDS[0]);
+          this.setSpeed(clamped);
+        }
+        if (command.playing !== undefined) this.setPlaying(command.playing);
+      },
+      selectUnit: (unitId: number | null, follow?: boolean) => {
+        if (follow !== undefined) this.setLayer("focus", follow);
+        this.select(unitId);
+      },
+      setDisplay: (command: ReplayDisplayCommand) => {
+        if (command.projection) this.setProjectionMode(command.projection);
+        if (command.themeId) this.options.onThemeRequest?.(command.themeId);
+        for (const key of ["unitLabels", "trails", "shots", "pads", "supplies", "focus", "captions"] as const) {
+          if (command[key] !== undefined) this.setLayer(key, command[key]!);
+        }
+        if (command.view === "objectives") this.frameObjectives();
+        else if (command.view) this.setView(command.view);
+      },
       getContext: (): ReplayViewContext => ({
         matchId: this.match?.scene.match ?? null,
         time: this.t,
@@ -866,6 +960,19 @@ export class ReplayViewer {
         selectedUnitId: this.selected,
         focus: [this.stage.focus.x, this.stage.focus.y, this.stage.focus.z],
         span: this.stage.span,
+        playing: this.playing,
+        speed: this.speed,
+        projection: this.stage.currentProjection,
+        themeId: this.theme.id,
+        layers: {
+          unitLabels: this.layers.unitLabels,
+          trails: this.layers.trails,
+          shots: this.layers.shots,
+          pads: this.layers.pads,
+          supplies: this.layers.supplies,
+          focus: this.layers.focus,
+          captions: this.layers.captions,
+        },
       }),
     };
   }

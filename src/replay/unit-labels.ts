@@ -1,5 +1,6 @@
 import { Vector3 } from "three";
 import type { ReplayStage } from "./stage";
+import { layoutBadges, rectsIntersect, type BadgeCandidate, type LabelRect, type PlacedBadge } from "./label-layout";
 import { supplyLabelAt, unitPhase, type ReplayScene, type SceneSupply, type SceneUnit } from "./scene";
 import type { SupplyLayer } from "./supplies";
 import type { UnitLayer } from "./unit-layer";
@@ -27,18 +28,17 @@ const labelScale = 0.9;
 const foregroundOpacity = 0.9;
 const backgroundOpacity = 0.5;
 const pulsePeriod = 3.6;
-export interface LabelRect { left: number; top: number; right: number; bottom: number }
-interface Badge extends LabelRect {
-  entity: SceneUnit | SceneSupply; x: number; y: number; selected: boolean; scale: number;
+export type { LabelRect } from "./label-layout";
+interface BadgeData {
+  entity: SceneUnit | SceneSupply;
+  selected: boolean;
+  scale: number;
   supplyTitle?: { text: string; x: number; y: number };
 }
+type PlacedUnitBadge = PlacedBadge<BadgeData>;
 interface LabelFrame {
   stage: ReplayStage; units: UnitLayer; supplies: SupplyLayer; scene: ReplayScene;
   time: number; animationTime: number; styles: Map<number, PlayerStyle>;
-}
-
-function intersects(a: LabelRect, b: LabelRect) {
-  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
 /** 同一套游戏贴图与屏幕锚点用于交互画布、导出预览和成片。 */
@@ -48,12 +48,12 @@ export class UnitLabels {
   private exportCtx?: CanvasRenderingContext2D;
   private art = new Map<string, HTMLImageElement>();
   private tints = new Map<string, HTMLCanvasElement>();
-  private visible: Badge[] = [];
+  private visible: PlacedUnitBadge[] = [];
   private position = new Vector3();
   private requested = new Set<string>();
   private opacity = foregroundOpacity;
+  private lastSelectedId: number | null = null;
   pulsing = false;
-  autoHide = false;
 
   constructor(private invalidate: () => void) {
     this.canvas.className = "rv-game-labels";
@@ -104,11 +104,17 @@ export class UnitLabels {
   }
 
   pick(x: number, y: number) {
-    return this.visible.find(b => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)?.entity.id ?? null;
+    const hit = this.visible.find(b => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom);
+    if (!hit) return null;
+    if (hit.memberIds.length > 1 && this.lastSelectedId !== null) {
+      const idx = hit.memberIds.indexOf(this.lastSelectedId);
+      if (idx >= 0) return hit.memberIds[(idx + 1) % hit.memberIds.length];
+    }
+    return hit.id;
   }
 
   showsSupplyTitle(id: number) {
-    return this.visible.some(b => b.entity.id === id && b.supplyTitle !== undefined);
+    return this.visible.some(b => b.id === id && b.item.supplyTitle !== undefined);
   }
 
   show(frame: LabelFrame, reserved: LabelRect[]) {
@@ -133,6 +139,7 @@ export class UnitLabels {
 
   private render(ctx: CanvasRenderingContext2D, frame: LabelFrame, reserved: LabelRect[]) {
     const { stage, units, supplies, scene, time, animationTime, styles } = frame;
+    this.lastSelectedId = units.selected;
     this.load();
     const dpr = stage.pixelRatio.value;
     const w = Math.round(stage.width * dpr), h = Math.round(stage.height * dpr);
@@ -143,7 +150,7 @@ export class UnitLabels {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const candidates: Badge[] = [];
+    const candidates: BadgeCandidate<BadgeData>[] = [];
     const transporting = new Set<number>();
     for (const unit of scene.units) {
       if (!unit.carried.length) continue;
@@ -156,7 +163,7 @@ export class UnitLabels {
     ctx.save();
     ctx.shadowBlur = 0;
     ctx.font = '600 11px "Segoe UI", sans-serif';
-    const fits = (box: LabelRect) => box.left >= 0 && box.right <= stage.width && box.top >= 0 && box.bottom <= stage.height && !reserved.some(r => intersects(r, box));
+    const fits = (box: LabelRect) => box.left >= 0 && box.right <= stage.width && box.top >= 0 && box.bottom <= stage.height && !reserved.some(r => rectsIntersect(r, box));
     const viewFactor = Math.min(1, Math.max(0.72, stage.width / 560));
     const maxScale = labelScale * viewFactor;
     for (const anchor of units.anchors()) {
@@ -164,58 +171,103 @@ export class UnitLabels {
       if (!unit || (unit.death !== null && time >= unit.death)) continue;
       const p = stage.toScreen(this.position.set(anchor.x, anchor.y, anchor.z));
       if (!p) continue;
+      if (p.x < -40 || p.x > stage.width + 40 || p.y < -40 || p.y > stage.height + 60) continue;
       const x = Math.round(p.x), y = Math.round(p.y) - 8;
       const selected = unit.id === units.selected;
+      const hovered = unit.id === units.hovered;
       const scale = selected ? maxScale : Math.min(maxScale, Math.max(0.5 * viewFactor, 1.9 * viewFactor / Math.max(stage.worldPerPixel, 1)));
-      const half = scale * (selected ? 75 : Math.max(30, Math.min(75, ctx.measureText(unit.name).width / 2 + 3)));
-      const badge = { entity: unit, selected, x, y, scale, left: x - half, right: x + half, top: y - scale * (selected ? 73 : 58), bottom: y };
-      if (fits(badge)) candidates.push(badge);
+      const halfW = scale * (selected ? 75 : Math.max(30, Math.min(75, ctx.measureText(unit.name).width / 2 + 3)));
+      const height = scale * (selected ? 73 : 58);
+      candidates.push({
+        id: unit.id,
+        item: { entity: unit, selected, scale },
+        mergeKey: selected || hovered ? null : `${unit.player}:${unit.unit}`,
+        mergeRadius: Math.max(24, 34 * scale),
+        priority: selected ? 3 : hovered ? 2 : 1,
+        tieBreaker: unit.cost ?? 0,
+        anchorX: x,
+        anchorY: y,
+        halfW,
+        height,
+        insetX: 3 * scale,
+      });
     }
     for (const { data, anchor } of supplies.visibleEntries()) {
       const p = stage.toScreen(anchor);
       if (!p) continue;
+      if (p.x < -30 || p.x > stage.width + 30 || p.y < -30 || p.y > stage.height + 50) continue;
       const selected = data.id === units.selected;
+      const hovered = data.id === units.hovered;
       const scale = Math.min(labelScale, Math.max(0.45, 1.5 / stage.worldPerPixel));
       const x = Math.round(p.x), y = Math.round(p.y + 25 * scale);
-      const badge: Badge = { entity: data, selected, x, y, scale, left: x - 28 * scale, right: x + 28 * scale, top: y - 44 * scale, bottom: y };
-      if (!fits(badge)) continue;
-      const text = selected || data.id === units.hovered ? supplyLabelAt(data, time) : null;
+      const baseHalfW = 28 * scale;
+      const baseHeight = 44 * scale;
+      const item: BadgeData = { entity: data, selected, scale };
+      let halfW = baseHalfW;
+      let height = baseHeight;
+      const text = selected || hovered ? supplyLabelAt(data, time) : null;
       if (text) {
-        // Keep the title legible at every zoom. At a HUD edge the badge remains pickable.
-        const half = (ctx.measureText(text).width / 2 + 3) * labelScale;
-        const tx = Math.max(half, Math.min(stage.width - half, x));
-        for (const bottom of [badge.top - 6, badge.bottom + 20]) {
-          const title = { left: tx - half, right: tx + half, top: bottom - 14, bottom };
+        const titleHalf = (ctx.measureText(text).width / 2 + 3) * labelScale;
+        const tx = Math.max(titleHalf, Math.min(stage.width - titleHalf, x));
+        for (const bottom of [y - baseHeight - 6, y + 20]) {
+          const title = { left: tx - titleHalf, right: tx + titleHalf, top: bottom - 14, bottom };
           if (!fits(title)) continue;
-          badge.supplyTitle = { text, x: tx, y: bottom };
-          badge.left = Math.min(badge.left, title.left);
-          badge.right = Math.max(badge.right, title.right);
-          badge.top = Math.min(badge.top, title.top);
-          badge.bottom = Math.max(badge.bottom, bottom);
+          item.supplyTitle = { text, x: tx, y: bottom };
+          halfW = Math.max(halfW, titleHalf);
+          if (bottom < y) height = Math.max(height, y - (bottom - 14));
           break;
         }
       }
-      candidates.push(badge);
+      candidates.push({
+        id: data.id,
+        item,
+        mergeKey: null,
+        mergeRadius: 0,
+        priority: selected ? 3 : hovered ? 2 : 0,
+        tieBreaker: -1,
+        anchorX: x,
+        anchorY: y,
+        halfW,
+        height,
+        insetX: 2 * scale,
+      });
     }
-    const priority = (b: Badge) => b.selected ? 2 : b.entity.id === units.hovered ? 1 : 0;
-    candidates.sort((a, b) => priority(b) - priority(a) || a.entity.id - b.entity.id);
-    const shown: Badge[] = [];
+    const shown = layoutBadges(candidates, { width: stage.width, height: stage.height, reserved });
     let pulsing = false;
-    for (const b of candidates) {
-      if (!this.autoHide || !shown.some(other => intersects(other, b))) shown.push(b);
+    // 先画错位兵牌的细引导线，压在兵牌底板之下，标明所属 3D 单位真实落点
+    for (let i = shown.length - 1; i >= 0; i--) {
+      const b = shown[i];
+      if (!b.displaced) continue;
+      const entity = b.item.entity;
+      const color = "player" in entity ? styles.get(entity.player)?.color ?? "#cbd5e1" : "#bcc6ce";
+      ctx.save();
+      ctx.globalAlpha = 0.58;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y);
+      ctx.lineTo(b.anchorX, b.anchorY + 6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(b.anchorX, b.anchorY + 6, 2.2, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.restore();
     }
     // pick() 按优先级从前往后命中。倒序绘制让选中与悬停的标签也在视觉上置顶。
     for (let i = shown.length - 1; i >= 0; i--) {
       const b = shown[i];
-      const stressed = this.paint(ctx, b, time, animationTime, styles, transporting.has(b.entity.id));
+      const hasTransport = b.memberIds.some(id => transporting.has(id));
+      const stressed = this.paint(ctx, b, time, animationTime, styles, hasTransport);
       if (stressed) pulsing = true;
     }
     ctx.restore();
     return { shown, pulsing };
   }
 
-  private paint(ctx: CanvasRenderingContext2D, badge: Badge, time: number, animationTime: number, styles: Map<number, PlayerStyle>, transporting: boolean) {
-    const { entity, selected, x, y, scale } = badge;
+  private paint(ctx: CanvasRenderingContext2D, badge: PlacedUnitBadge, time: number, animationTime: number, styles: Map<number, PlayerStyle>, transporting: boolean) {
+    const { item, x, y, members, overflowCount } = badge;
+    const { entity, selected, scale } = item;
     const color = "player" in entity ? styles.get(entity.player)?.color ?? "#ddd" : selected ? "#fff" : "#bcc6ce";
     ctx.save();
     ctx.translate(x, y);
@@ -223,6 +275,27 @@ export class UnitLabels {
     const draw = (name: string, x: number, y: number, w: number, h: number, tint?: string) => {
       const img = this.sprite(name, tint);
       if (img) ctx.drawImage(img, x, y, w, h);
+    };
+    const drawCornerPill = (text: string, px: number, py: number, border: string, fg: string) => {
+      ctx.save();
+      ctx.font = '700 10px "Segoe UI", sans-serif';
+      const tw = ctx.measureText(text).width;
+      const pw = Math.max(18, tw + 8);
+      const ph = 14;
+      const rx = px - pw / 2;
+      const ry = py - ph / 2;
+      ctx.fillStyle = "rgba(12, 18, 26, 0.94)";
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(rx, ry, pw, ph, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, px, py + 0.5);
+      ctx.restore();
     };
     // 滑条在合成整层时生效，底板与前景始终保持相同的比例。
     ctx.save();
@@ -242,17 +315,30 @@ export class UnitLabels {
     };
     if (!("unit" in entity)) {
       draw("Label_SupplyIcon", -20, -36, 40, 40 * 158 / 292);
-      if (badge.supplyTitle) {
-        ctx.translate((badge.supplyTitle.x - x) / scale, (badge.supplyTitle.y - y) / scale);
+      if (item.supplyTitle) {
+        ctx.translate((item.supplyTitle.x - x) / scale, (item.supplyTitle.y - y) / scale);
         ctx.scale(labelScale / scale, labelScale / scale);
-        title(badge.supplyTitle.text, 0, "#fff");
+        title(item.supplyTitle.text, 0, "#fff");
       }
+      if (overflowCount > 0) drawCornerPill(`+${overflowCount}`, -25, -42, "#7f8ea3", "#dce6f2");
       ctx.restore();
       return false;
     }
     const unit = entity;
     const state = statusAt(unit.status, unit.foot, time);
-    const level = state.stressLevel;
+    let level = state.stressLevel;
+    let totalHp = 0, totalMaxHp = 0;
+    if (members.length > 1) {
+      for (const m of members) {
+        if (!("unit" in m.entity)) continue;
+        const ms = statusAt(m.entity.status, m.entity.foot, time);
+        if (ms.stressLevel && (!level || ms.stressLevel > level)) level = ms.stressLevel;
+        if (ms.health != null && ms.maxHealth) {
+          totalHp += ms.health;
+          totalMaxHp += ms.maxHealth;
+        }
+      }
+    }
     if (level) {
       ctx.save();
       const phase = (animationTime - unit.born) * 2 * Math.PI / pulsePeriod;
@@ -264,12 +350,16 @@ export class UnitLabels {
     if (atlas && index >= 0) {
       ctx.drawImage(atlas, index % 16 * 104, Math.floor(index / 16) * 54, 104, 54, -23.5, -37.5, 47, 24);
     }
-    if (state.health != null && state.maxHealth) {
+    const hpRatio = members.length > 1 && totalMaxHp > 0
+      ? Math.min(1, Math.max(0, totalHp / totalMaxHp))
+      : state.health != null && state.maxHealth
+        ? Math.min(1, Math.max(0, state.health / state.maxHealth))
+        : null;
+    if (hpRatio !== null) {
       draw("Label_HP_Bg", -25, -43, 50, 4);
-      const ratio = Math.min(1, Math.max(0, state.health / state.maxHealth));
       ctx.save();
       ctx.beginPath();
-      ctx.rect(-25, -43, 50 * ratio, 4);
+      ctx.rect(-25, -43, 50 * hpRatio, 4);
       ctx.clip();
       draw("Label_HP_Progress", -25, -43, 50, 4, color);
       ctx.restore();
@@ -288,7 +378,13 @@ export class UnitLabels {
       ctx.arc(23, -5, 2.75, 0, 2 * Math.PI);
       ctx.fill();
     }
-    title(unit.name, -44, "#fff");
+    if (members.length > 1) {
+      drawCornerPill(`×${members.length}`, 26, -42, color, "#ffffff");
+    }
+    if (overflowCount > 0) {
+      drawCornerPill(`+${overflowCount}`, -26, -42, "#8aa0b8", "#dce6f2");
+    }
+    title(members.length > 1 ? `${unit.name} ×${members.length}` : unit.name, -44, "#fff");
     if (selected) {
       const hp = state.health == null ? "血量未知" : `${Math.round(state.health * 10) / 10}/${state.maxHealth ?? "?"} HP`;
       const stress = level !== null ? ` · ${stressNames[level]}` : state.stressImmune ? " · 不受压制" : "";
