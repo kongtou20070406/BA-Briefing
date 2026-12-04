@@ -17,9 +17,15 @@ export function addDeathBars(pins: HTMLElement, scene: ReplayScene, styles: Map<
   popover.setAttribute("role", "group");
   const bars: HTMLButtonElement[] = [];
   let active: HTMLButtonElement | null = null;
+  let touchOpen = false;
+  function dismissOutside(e: PointerEvent) {
+    if (active?.parentElement && !active.parentElement.contains(e.target as Node)) close();
+  }
   function close() {
+    document.removeEventListener("pointerdown", dismissOutside, true);
     active?.setAttribute("aria-expanded", "false");
     active = null;
+    touchOpen = false;
     popover.remove();
   }
   const name = (id: number) => {
@@ -49,12 +55,15 @@ export function addDeathBars(pins: HTMLElement, scene: ReplayScene, styles: Map<
     bars.push(bar);
     bin.append(bar);
     pins.append(bin);
+    let pointerType = "";
 
-    function open() {
+    function open(touch = false) {
       if (active === bar) return;
       close();
       active = bar;
+      touchOpen = touch;
       bar.setAttribute("aria-expanded", "true");
+      if (touch) document.addEventListener("pointerdown", dismissOutside, true);
       const heading = document.createElement("strong");
       heading.textContent = summary;
       popover.setAttribute("aria-label", summary);
@@ -69,7 +78,10 @@ export function addDeathBars(pins: HTMLElement, scene: ReplayScene, styles: Map<
         arrow.textContent = "›";
         arrow.setAttribute("aria-label", "击毁");
         row.append(time, name(killer), arrow, name(victim));
-        row.onclick = () => seek(at);
+        row.onclick = e => {
+          seek(at);
+          if (touchOpen || (e instanceof PointerEvent && e.pointerType === "touch")) close();
+        };
         list.append(row);
       }
       popover.replaceChildren(heading, list);
@@ -81,17 +93,32 @@ export function addDeathBars(pins: HTMLElement, scene: ReplayScene, styles: Map<
       popover.style.left = `${left - anchor.left}px`;
     }
 
-    bin.onpointerenter = open;
-    bin.onpointerleave = () => { if (active === bar && !popover.contains(document.activeElement)) close(); };
+    bin.onpointerenter = e => { if (e.pointerType !== "touch") open(); };
+    bin.onpointerleave = e => {
+      if (e.pointerType !== "touch" && active === bar && !popover.contains(document.activeElement)) close();
+    };
     bin.addEventListener("focusout", e => {
-      if (active === bar && !bin.contains(e.relatedTarget as Node | null)) close();
+      if (!touchOpen && active === bar && !bin.contains(e.relatedTarget as Node | null)) close();
     });
+    bar.onpointerdown = e => { pointerType = e.pointerType; };
+    bar.onpointercancel = () => { pointerType = ""; };
     bar.onfocus = () => {
       for (const other of bars) other.tabIndex = other === bar ? 0 : -1;
-      open();
+      if (pointerType !== "touch") open();
     };
-    bar.onclick = () => { open(); seek(events[0][0]); };
+    bar.onclick = () => {
+      const touch = pointerType === "touch";
+      pointerType = "";
+      if (touch) {
+        if (active === bar) close();
+        else open(true);
+      } else {
+        open();
+        seek(events[0][0]);
+      }
+    };
     bin.onkeydown = e => {
+      pointerType = "";
       if (e.key === "Escape") {
         bar.focus();
         close();
@@ -106,4 +133,5 @@ export function addDeathBars(pins: HTMLElement, scene: ReplayScene, styles: Map<
       e.stopPropagation();
     };
   });
+  return close;
 }

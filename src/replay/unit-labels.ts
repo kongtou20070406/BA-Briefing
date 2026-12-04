@@ -1,6 +1,6 @@
 import { Vector3 } from "three";
 import type { ReplayStage } from "./stage";
-import { supplyLabelAt, type ReplayScene, type SceneSupply, type SceneUnit } from "./scene";
+import { supplyLabelAt, unitPhase, type ReplayScene, type SceneSupply, type SceneUnit } from "./scene";
 import type { SupplyLayer } from "./supplies";
 import type { UnitLayer } from "./unit-layer";
 import type { PlayerStyle } from "./theme";
@@ -144,10 +144,21 @@ export class UnitLabels {
     ctx.clearRect(0, 0, w, h);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const candidates: Badge[] = [];
+    const transporting = new Set<number>();
+    for (const unit of scene.units) {
+      if (!unit.carried.length) continue;
+      const { phase, carrier } = unitPhase(unit, time);
+      if (phase === "carried") {
+        transporting.add(unit.id);
+        transporting.add(carrier);
+      }
+    }
     ctx.save();
     ctx.shadowBlur = 0;
     ctx.font = '600 11px "Segoe UI", sans-serif';
     const fits = (box: LabelRect) => box.left >= 0 && box.right <= stage.width && box.top >= 0 && box.bottom <= stage.height && !reserved.some(r => intersects(r, box));
+    const viewFactor = Math.min(1, Math.max(0.72, stage.width / 560));
+    const maxScale = labelScale * viewFactor;
     for (const anchor of units.anchors()) {
       const unit = scene.byId.get(anchor.id);
       if (!unit || (unit.death !== null && time >= unit.death)) continue;
@@ -155,8 +166,9 @@ export class UnitLabels {
       if (!p) continue;
       const x = Math.round(p.x), y = Math.round(p.y) - 8;
       const selected = unit.id === units.selected;
-      const half = labelScale * Math.max(selected ? 48 : 30, Math.min(75, ctx.measureText(unit.name).width / 2 + 3));
-      const badge = { entity: unit, selected, x, y, scale: labelScale, left: x - half, right: x + half, top: y - labelScale * (selected ? 73 : 58), bottom: y };
+      const scale = selected ? maxScale : Math.min(maxScale, Math.max(0.5 * viewFactor, 1.9 * viewFactor / Math.max(stage.worldPerPixel, 1)));
+      const half = scale * (selected ? 75 : Math.max(30, Math.min(75, ctx.measureText(unit.name).width / 2 + 3)));
+      const badge = { entity: unit, selected, x, y, scale, left: x - half, right: x + half, top: y - scale * (selected ? 73 : 58), bottom: y };
       if (fits(badge)) candidates.push(badge);
     }
     for (const { data, anchor } of supplies.visibleEntries()) {
@@ -195,14 +207,14 @@ export class UnitLabels {
     // pick() 按优先级从前往后命中。倒序绘制让选中与悬停的标签也在视觉上置顶。
     for (let i = shown.length - 1; i >= 0; i--) {
       const b = shown[i];
-      const stressed = this.paint(ctx, b, time, animationTime, styles);
+      const stressed = this.paint(ctx, b, time, animationTime, styles, transporting.has(b.entity.id));
       if (stressed) pulsing = true;
     }
     ctx.restore();
     return { shown, pulsing };
   }
 
-  private paint(ctx: CanvasRenderingContext2D, badge: Badge, time: number, animationTime: number, styles: Map<number, PlayerStyle>) {
+  private paint(ctx: CanvasRenderingContext2D, badge: Badge, time: number, animationTime: number, styles: Map<number, PlayerStyle>, transporting: boolean) {
     const { entity, selected, x, y, scale } = badge;
     const color = "player" in entity ? styles.get(entity.player)?.color ?? "#ddd" : selected ? "#fff" : "#bcc6ce";
     ctx.save();
@@ -270,11 +282,18 @@ export class UnitLabels {
         if (tint) draw(name, [-29, -18, 6, 17][i], i === 0 || i === 3 ? -18 : -13, 12, 12, tint);
       });
     }
+    if (transporting) {
+      ctx.fillStyle = "#59e9f5";
+      ctx.beginPath();
+      ctx.arc(23, -5, 2.75, 0, 2 * Math.PI);
+      ctx.fill();
+    }
     title(unit.name, -44, "#fff");
     if (selected) {
       const hp = state.health == null ? "血量未知" : `${Math.round(state.health * 10) / 10}/${state.maxHealth ?? "?"} HP`;
       const stress = level !== null ? ` · ${stressNames[level]}` : state.stressImmune ? " · 不受压制" : "";
-      title(hp + stress, -58, level ? stressColors[level] : "#dce8ec");
+      const cost = unit.cost == null ? "" : `${unit.cost} Pts · `;
+      title(cost + hp + stress, -58, level ? stressColors[level] : "#dce8ec");
     }
     ctx.restore();
     return !!level;

@@ -12,16 +12,29 @@ export type Projection = "orthographic" | "perspective";
 
 export interface StageControls {
   /** 触屏或工具选择了平移模式时接管主键拖动。 */
-  panOnDrag?(): boolean;
+  panOnDrag?(pointerType?: string): boolean;
   onHover?(x: number, y: number): void;
   onLeave?(): void;
-  onClick?(x: number, y: number): void;
+  onClick?(x: number, y: number, pointerType?: string): void;
   /** 返回 true 表示查看器已接管这次缩放。 */
   onZoom?(factor: number, x: number, y: number): boolean;
   onPanStart?(): void;
 }
 
 const DISTANCE = 20000;
+
+export function computePinchStep(prevA: { x: number; y: number }, prevB: { x: number; y: number },
+  currA: { x: number; y: number }, currB: { x: number; y: number }) {
+  const prevDist = Math.hypot(prevA.x - prevB.x, prevA.y - prevB.y);
+  const currDist = Math.hypot(currA.x - currB.x, currA.y - currB.y);
+  const midX = (currA.x + currB.x) / 2, midY = (currA.y + currB.y) / 2;
+  return {
+    zoomFactor: prevDist >= 4 && currDist >= 4 ? Math.max(0.5, Math.min(2, prevDist / currDist)) : 1,
+    midX, midY,
+    dYaw: -(midX - (prevA.x + prevB.x) / 2) * 0.006,
+    dTilt: (midY - (prevA.y + prevB.y) / 2) * 0.004,
+  };
+}
 
 export class ReplayStage {
   readonly renderer: WebGLRenderer;
@@ -236,7 +249,21 @@ export class ReplayStage {
   /** 左键拖动旋转，中键、右键或 Shift 拖动平移，滚轮以指针为中心缩放。 */
   attachControls(handlers: StageControls = {}) {
     const el = this.renderer.domElement;
-    let drag: { x: number; y: number; px: number; py: number; moved: boolean; pan: boolean; anchor: Vector3 | null } | null = null;
+    const pointers = new Map<number, { x: number; y: number; pointerType: string }>();
+    let drag: { x: number; y: number; moved: boolean; pan: boolean; anchor: Vector3 | null } | null = null;
+    let panStarted = false;
+    const startPan = () => {
+      if (panStarted) return;
+      panStarted = true;
+      handlers.onPanStart?.();
+    };
+    const startDrag = (p: { x: number; y: number }, pan: boolean, moved = false) => {
+      drag = { x: p.x, y: p.y, moved, pan, anchor: pan ? this.groundAt(p.x, p.y) : null };
+    };
+    const orbit = (dYaw: number, dTilt: number) => {
+      this.yaw += dYaw;
+      this.tilt = Math.min(Math.PI / 2 - 0.001, Math.max(0.35, this.tilt + dTilt));
+    };
     const local = (e: PointerEvent | WheelEvent) => {
       const r = el.getBoundingClientRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -246,36 +273,70 @@ export class ReplayStage {
     el.addEventListener("mousedown", e => { if (e.button === 1) e.preventDefault(); });
     el.addEventListener("auxclick", e => e.preventDefault());
     el.addEventListener("pointerdown", e => {
-      const p = local(e);
-      const pan = e.button === 1 || e.button === 2 || e.shiftKey || !!handlers.panOnDrag?.();
-      drag = { x: p.x, y: p.y, px: p.x, py: p.y, moved: false, pan, anchor: pan ? this.groundAt(p.x, p.y) : null };
+      const touch = e.pointerType === "touch";
+      if (pointers.size && (!touch || pointers.size === 2 || pointers.values().next().value?.pointerType !== "touch")) return;
+      const p = { ...local(e), pointerType: e.pointerType };
+      pointers.set(e.pointerId, p);
       el.setPointerCapture(e.pointerId);
       handlers.onLeave?.();
+      if (pointers.size === 2) {
+        drag = null;
+        startPan();
+      } else {
+        const pan = touch ? handlers.panOnDrag?.("touch") ?? true
+          : e.button === 1 || e.button === 2 || e.shiftKey || !!handlers.panOnDrag?.(e.pointerType);
+        startDrag(p, pan);
+      }
     });
     el.addEventListener("pointermove", e => {
       const p = local(e);
-      if (!drag) { if (e.pointerType !== "touch") handlers.onHover?.(p.x, p.y); return; }
-      if (!drag.moved && Math.hypot(p.x - drag.x, p.y - drag.y) > 4) {
-        drag.moved = true;
-        if (drag.pan) handlers.onPanStart?.();
+      const prev = pointers.get(e.pointerId);
+      if (!prev) {
+        if (!pointers.size && e.pointerType !== "touch") handlers.onHover?.(p.x, p.y);
+        return;
       }
-      if (!drag.moved) return;
+      pointers.set(e.pointerId, { ...p, pointerType: e.pointerType });
+      if (pointers.size === 2) {
+        const other = [...pointers.entries()].find(([id]) => id !== e.pointerId)![1];
+        const step = computePinchStep(prev, other, p, other);
+        orbit(step.dYaw, step.dTilt);
+        this.zoomAt(step.zoomFactor, step.midX, step.midY);
+        return;
+      }
+      if (!drag) return;
+      const from = drag.moved ? prev : drag;
+      const dx = p.x - from.x, dy = p.y - from.y;
+      if (!drag.moved) {
+        if (Math.hypot(dx, dy) <= (e.pointerType === "touch" ? 9 : 4)) return;
+        drag.moved = true;
+        if (drag.pan) startPan();
+      }
       if (drag.pan && drag.anchor) {
         const now = this.groundAt(p.x, p.y);
         if (now) this.focus.add(drag.anchor.clone().sub(now));
       } else if (!drag.pan) {
-        this.yaw -= (p.x - drag.px) * 0.006;
-        this.tilt = Math.min(Math.PI / 2 - 0.001, Math.max(0.35, this.tilt + (p.y - drag.py) * 0.004));
+        orbit(-dx * 0.006, dy * 0.004);
       }
-      drag.px = p.x; drag.py = p.y;
       this.invalidate();
     });
+    const endPointer = (e: PointerEvent) => {
+      if (!pointers.delete(e.pointerId)) return;
+      const remaining = pointers.values().next().value;
+      if (remaining) startDrag(remaining, handlers.panOnDrag?.("touch") ?? true, true);
+      else {
+        drag = null;
+        panStarted = false;
+      }
+    };
     el.addEventListener("pointerup", e => {
+      const click = pointers.has(e.pointerId) && drag && !drag.moved && e.button === 0;
+      endPointer(e);
+      if (!click) return;
       const p = local(e);
-      if (drag && !drag.moved && e.button === 0) handlers.onClick?.(p.x, p.y);
-      drag = null;
+      handlers.onClick?.(p.x, p.y, e.pointerType);
     });
-    el.addEventListener("pointercancel", () => { drag = null; });
+    el.addEventListener("pointercancel", endPointer);
+    el.addEventListener("lostpointercapture", endPointer);
     el.addEventListener("pointerleave", () => handlers.onLeave?.());
     el.addEventListener("wheel", e => {
       e.preventDefault();

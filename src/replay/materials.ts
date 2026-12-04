@@ -42,6 +42,8 @@ attribute float tone;
 attribute float fade;
 attribute vec2 cover;
 varying vec3 vNormal;
+varying vec3 vWorld;
+varying float vOrtho;
 varying vec3 vColor;
 varying float vTone;
 varying float vHeight;
@@ -49,13 +51,16 @@ varying float vFade;
 varying vec2 vCover;
 void main() {
   mat4 model = modelMatrix * instanceMatrix;
+  vec4 world = model * vec4(position * uScale, 1.0);
+  vWorld = world.xyz;
+  vOrtho = projectionMatrix[3][3];
   vNormal = normalize(mat3(model) * normal);
   vColor = instanceColor;
   vTone = tone;
   vHeight = position.y;
   vFade = fade;
   vCover = cover;
-  gl_Position = projectionMatrix * viewMatrix * model * vec4(position * uScale, 1.0);
+  gl_Position = projectionMatrix * viewMatrix * world;
 }`;
 
 const unitFragment = /* glsl */ `
@@ -69,6 +74,8 @@ uniform float uTime;
 uniform float uCover;
 uniform float uCoverFlicker;
 varying vec3 vNormal;
+varying vec3 vWorld;
+varying float vOrtho;
 varying vec3 vColor;
 varying float vTone;
 varying float vHeight;
@@ -76,8 +83,8 @@ varying float vFade;
 varying vec2 vCover;
 void main() {
   vec3 n = normalize(vNormal);
-  // 正交镜头下视线方向处处相同：取视图矩阵的第三行
-  vec3 toCamera = normalize(vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]));
+  vec3 orthoCam = normalize(vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]));
+  vec3 toCamera = vOrtho > 0.5 ? orthoCam : normalize(cameraPosition - vWorld);
   float rim = pow(1.0 - abs(dot(n, toCamera)), 2.0);
   // 识别部件（导弹、镜筒、货箱、旋翼）提亮，底盘压暗
   vec3 base = vTone >= 0.0 ? mix(vColor, vec3(1.0), vTone * 0.85) : vColor * (1.0 + vTone);
@@ -176,6 +183,7 @@ attribute float destroyedAt;
 uniform float uReplayTime;
 varying vec3 vNormal;
 varying vec4 vGarrison;
+varying float vLocalY;
 void main() {
   #ifdef DESTROYED_BUILDING
     bool visible = uReplayTime >= destroyedAt;
@@ -193,6 +201,7 @@ void main() {
   vec4 world = model * vec4(position, 1.0);
   vNormal = normalize(mat3(model) * normal);
   vGarrison = garrison;
+  vLocalY = position.y;
   gl_Position = projectionMatrix * viewMatrix * world;
 }`;
 
@@ -203,6 +212,7 @@ uniform vec3 uRoof;
 uniform float uTint;
 varying vec3 vNormal;
 varying vec4 vGarrison;
+varying float vLocalY;
 void main() {
   vec3 n = normalize(vNormal);
   vec3 base = mix(uSide, uRoof, smoothstep(0.55, 0.9, n.y));
@@ -210,6 +220,7 @@ void main() {
   // 有步兵驻守：墙面向玩家色染一层，屋顶更亮，远看也能认出是哪一方占着；亮度与全息单位的填充相当
   vec3 held = lit(vGarrison.rgb, n) * mix(0.95, 1.25, smoothstep(0.55, 0.9, n.y));
   color = mix(color, held, vGarrison.a * uTint);
+  color *= mix(0.74, 1.0, smoothstep(0.0, 5.0, vLocalY));
   #ifdef DESTROYED_BUILDING
     gl_FragColor = vec4(color * 0.40, 0.60);
   #else
@@ -275,10 +286,12 @@ export function buildingOutlineMaterial() {
 const terrainVertex = /* glsl */ `
 varying vec3 vWorld;
 varying vec2 vUv;
+varying float vOrtho;
 void main() {
   vec4 world = modelMatrix * vec4(position, 1.0);
   vWorld = world.xyz;
   vUv = uv;
+  vOrtho = projectionMatrix[3][3];
   gl_Position = projectionMatrix * viewMatrix * world;
 }`;
 
@@ -290,6 +303,8 @@ uniform vec3 uHigh;
 uniform vec3 uBackground;
 uniform float uGamma;
 uniform float uRelief;
+uniform float uColorMix;
+uniform float uWaterSpec;
 uniform vec3 uGrid;
 uniform float uGridSpacing;
 uniform vec3 uContour;
@@ -307,6 +322,7 @@ uniform float uCanopyAlpha;
 uniform float uCanopyWallAlpha;
 varying vec3 vWorld;
 varying vec2 vUv;
+varying float vOrtho;
 
 float line(float coord, float width) {
   float d = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), 1e-4);
@@ -319,15 +335,28 @@ float forestAt(vec2 xz) { return smoothstep(0.2, 0.6, texture2D(uCover, coverUv(
 void main() {
   vec3 tex = texture2D(uMap, vUv).rgb;
   float lum = dot(tex, vec3(0.28, 0.56, 0.16));
-  // 有地表分类时底图只给明暗起伏，地物由分类图画出
-  lum = mix(lum, 0.32 + 0.35 * lum, uHasCover);
-  vec3 color = mix(uLow, uHigh, pow(clamp(lum, 0.0, 1.0), uGamma));
+  // 有地表分类时压缩底图明暗，给分类色留出对比度
+  float tone = mix(lum, 0.32 + 0.35 * lum, uHasCover);
+  vec3 color = mix(uLow, uHigh, pow(clamp(tone, 0.0, 1.0), uGamma));
+  if (uColorMix > 0.0) {
+    vec3 natural = mix(vec3(lum), tex, 0.72) * 0.62;
+    color = mix(color, natural, uColorMix);
+  }
   #ifdef ROAD_SURFACE
   if (uHasCover < 0.5) color = mix(color, uRoad, 0.75);
   #endif
   if (uHasCover > 0.5) {
     vec4 cover = texture2D(uCover, coverUv(vWorld.xz));
+    vec3 orthoCam = normalize(vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]));
+    vec3 toCamera = vOrtho > 0.5 ? orthoCam : normalize(cameraPosition - vWorld);
     color = mix(color, uWater, cover.b * 0.92);
+    if (uWaterSpec > 0.0 && cover.b > 0.1) {
+      vec3 waterNormal = vec3(0.0, 1.0, 0.0);
+      float specular = pow(max(dot(reflect(-uLightDir, waterNormal), toCamera), 0.0), 48.0);
+      float fresnel = pow(1.0 - clamp(dot(waterNormal, toCamera), 0.0, 1.0), 5.0);
+      float sheen = (0.16 * specular + 0.06 * fresnel) * uWaterSpec * smoothstep(0.1, 1.0, cover.b);
+      color += vec3(0.45, 0.65, 0.85) * sheen;
+    }
     color = mix(color, uBuilt, cover.a * 0.6);
     #ifdef ROAD_SURFACE
     color = mix(color, uRoad, 0.75);
@@ -336,7 +365,6 @@ void main() {
     #endif
     // 林冠是一层高 uCanopy 米的薄板：沿视线从冠顶高度往下找第一处林地。
     // 冠顶处命中画顶面，更低处命中画朝向镜头的侧壁；俯视时视线垂直，退化成平铺的林地
-    vec3 toCamera = normalize(vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]));
     vec2 lean = toCamera.xz / max(toCamera.y, 0.25) * uCanopy;
     vec2 top = vWorld.xz + lean;
     float seen = forestAt(top);
@@ -388,6 +416,8 @@ export function terrainMaterial(light: LightUniforms, theme: ReplayTheme, map: T
       uBackground: { value: new Color() },
       uGamma: { value: 1 },
       uRelief: { value: 0 },
+      uColorMix: { value: 0 },
+      uWaterSpec: { value: 0 },
       uGrid: { value: new Color() },
       uGridSpacing: { value: 250 },
       uContour: { value: new Color() },
@@ -414,6 +444,8 @@ export function terrainMaterial(light: LightUniforms, theme: ReplayTheme, map: T
     u.uBackground.value.set(t.background);
     u.uGamma.value = t.terrain.gamma;
     u.uRelief.value = t.terrain.relief;
+    u.uColorMix.value = t.terrain.colorMix ?? 0;
+    u.uWaterSpec.value = t.terrain.waterSpec ?? 0;
     u.uGrid.value.set(t.terrain.grid);
     u.uGridSpacing.value = t.terrain.gridSpacing;
     u.uContour.value.set(t.terrain.contour);

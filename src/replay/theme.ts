@@ -17,6 +17,9 @@ export interface ReplayTheme {
     gamma: number;
     /** 山体明暗（由三角面法线求得）的强度。 */
     relief: number;
+    /** 底图自然色的混合比例与水面反光强度。 */
+    colorMix?: number;
+    waterSpec?: number;
     grid: string;
     gridSpacing: number;
     contour: string;
@@ -113,6 +116,27 @@ export const briefingTheme: ReplayTheme = {
   light: { dir: [-0.45, 0.82, 0.36], ambient: 0.34, diffuse: 0.6, sky: 0.16 },
 };
 
+export const satelliteTheme: ReplayTheme = {
+  ...briefingTheme,
+  id: "satellite",
+  label: "卫星地形",
+  background: "#0b1014",
+  terrain: {
+    ...briefingTheme.terrain,
+    low: "#1c241d", high: "#566064", gamma: 1.15, relief: 0.45,
+    colorMix: 0.78, waterSpec: 0.32, grid: "#323b40", contour: "#454d4c",
+    forest: "#1e3b24", road: "#4a535a", water: "#102a40", built: "#3a3d42",
+  },
+  buildings: { side: "#53504a", roof: "#878077" },
+  players: {
+    self: "#48b7ff",
+    transferred: "#87ddff",
+    allies: ["#49eb89", "#27cba0", "#93e858", "#69c56c", "#b9f4cb"],
+    enemies: ["#ff4d54", "#ff8a73", "#ff68ac", "#e93455", "#e472df"],
+    neutral: "#d6d7cf",
+  },
+};
+
 /** 与应用「热成像」外观相配：冷紫黑底、灰阶地形，本方冷色、对方暖色。 */
 export const thermalTheme: ReplayTheme = {
   ...briefingTheme,
@@ -136,7 +160,7 @@ export const thermalTheme: ReplayTheme = {
   projectile: { ...briefingTheme.projectile, missile: "#fffbe8", shell: "#fff7d6" },
 };
 
-export const replayThemes = [briefingTheme, thermalTheme];
+export const replayThemes = [briefingTheme, satelliteTheme, thermalTheme];
 
 export type PlayerRole = "self" | "ally" | "enemy" | "neutral";
 export interface PlayerStyle { role: PlayerRole; color: string; label: string }
