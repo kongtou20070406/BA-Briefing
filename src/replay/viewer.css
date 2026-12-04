@@ -165,10 +165,14 @@
   position: absolute;
   left: 0;
   top: 0;
-  font: 600 11px/1 var(--rv-mono);
-  letter-spacing: 1.5px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  border: 1px solid rgb(255 255 255 / 0.25);
+  background: rgb(9 15 22 / 0.78);
+  font: 700 10px/1.2 var(--rv-mono);
+  letter-spacing: 1.2px;
   text-transform: uppercase;
-  text-shadow: 0 1px 3px #000, 0 0 8px rgb(0 0 0 / 0.8);
+  text-shadow: 0 1px 2px #000;
   white-space: nowrap;
 }
 .rv-zone-label[hidden] { display: none; }

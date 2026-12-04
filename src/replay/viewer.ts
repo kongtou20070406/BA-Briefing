@@ -21,6 +21,7 @@ import { assignPlayerStyles, briefingTheme, playerLabels, type PlayerStyle, type
 import { TrailLayer } from "./trails";
 import { UnitLayer } from "./unit-layer";
 import { UnitLabels } from "./unit-labels";
+import { layoutZoneTags } from "./label-layout";
 import { SupplyLayer } from "./supplies";
 import { statusAt } from "./unit-status";
 import { openVideoExport, type VideoSize } from "./video-export";
@@ -51,7 +52,7 @@ export interface ViewerPalette {
   stylesFor(players: ReplayScene["players"]): Map<number, PlayerStyle>;
 }
 
-export type ViewerLayers = MatchOptions & { pads: boolean; supplies: boolean; focus: boolean; captions: boolean; unitLabels: boolean; autoHideLabels: boolean };
+export type ViewerLayers = MatchOptions & { pads: boolean; supplies: boolean; focus: boolean; captions: boolean; unitLabels: boolean };
 export type ViewName = "local" | "wide" | "top";
 
 export interface UnitCard {
@@ -107,7 +108,7 @@ function percentOption(label: string, initial: number, onInput: (fraction: numbe
 export class ReplayViewer {
   readonly root: HTMLDivElement;
   readonly stage: ReplayStage;
-  readonly layers: ViewerLayers = { pads: true, supplies: true, trails: true, shots: true, bullets: true, cover: true, garrison: true, focus: true, captions: true, unitLabels: false, autoHideLabels: false };
+  readonly layers: ViewerLayers = { pads: true, supplies: true, trails: true, shots: true, bullets: true, cover: true, garrison: true, focus: true, captions: true, unitLabels: false };
   /** 观察者、选中单位或载入的对局变化时调用。 */
   onChange: (() => void) | null = null;
 
@@ -452,7 +453,6 @@ export class ReplayViewer {
       this.badges.hide();
       if (this.match?.scene.supplies.some(s => s.id === this.selected)) this.select(null);
     }
-    if (key === "autoHideLabels") this.badges.autoHide = on;
     if (key === "focus") {
       if (on && this.selected !== null) this.startFollowing(this.selected);
       if (!on) this.stopFollowing();
@@ -482,7 +482,7 @@ export class ReplayViewer {
     const projectionRow = html("label", "rv-option-row", "投影方式");
     projectionRow.append(projection);
     panel.append(projectionRow, percentOption("景深", 0, value => this.stage.setDepthOfField(value)));
-    panel.append(layerOption("unitLabels", "游戏单位标签"), layerOption("autoHideLabels", "自动隐藏重叠标签"),
+    panel.append(layerOption("unitLabels", "游戏单位标签"),
       percentOption("标签不透明度", 100, value => this.badges.setOpacity(value)));
 
     if (this.options.optionsHost) {
@@ -1085,16 +1085,29 @@ export class ReplayViewer {
     const reserved = this.reservedRects();
     const badgeObstacles = [...reserved];
     const labels = this.labelFrame(this.t, animationTime);
-    this.zones.entries().forEach((z, i) => {
+    const zoneCandidates: { id: number; x: number; y: number; w: number; h: number }[] = [];
+    const zoneEntries = this.zones.entries();
+    zoneEntries.forEach((z, i) => {
       const tag = this.zoneTags[i];
       if (!tag) return;
       const p = this.stage.toScreen(z.anchor, screen);
-      const w = tag.offsetWidth / 2 + 2, h = 8;
-      tag.hidden = !p || reserved.some(r => p.x + w > r.left && p.x - w < r.right && p.y + h > r.top && p.y - h < r.bottom);
-      if (tag.hidden || !p) return;
-      tag.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) translate(-50%, -50%)`;
-      tag.style.color = this.theme.objective[z.owner];
-      if (labels) badgeObstacles.push({ left: p.x - w, right: p.x + w, top: p.y - h, bottom: p.y + h });
+      if (!p) { tag.hidden = true; return; }
+      const w = Math.max(36, tag.offsetWidth || (z.name.length * 7 + 14));
+      const h = Math.max(18, tag.offsetHeight || 18);
+      zoneCandidates.push({ id: i, x: p.x, y: p.y, w, h });
+    });
+    const placedZones = layoutZoneTags(zoneCandidates, { width: this.stage.width, height: this.stage.height, reserved });
+    zoneEntries.forEach((z, i) => {
+      const tag = this.zoneTags[i];
+      if (!tag) return;
+      const placed = placedZones.get(i);
+      tag.hidden = !placed;
+      if (!placed) return;
+      tag.style.transform = `translate(${placed.x.toFixed(1)}px, ${placed.y.toFixed(1)}px) translate(-50%, -50%)`;
+      const color = this.theme.objective[z.owner];
+      tag.style.color = color;
+      tag.style.borderColor = color;
+      if (labels) badgeObstacles.push(placed.rect);
     });
     if (labels) this.badges.show(labels, badgeObstacles);
     else this.badges.hide();
