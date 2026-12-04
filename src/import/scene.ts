@@ -3,9 +3,9 @@
 // 规则最早来自 BriefingAtlas-Replay 设计预览（见 NOTICE.md）。
 // 场景坐标为 (Unity X, Unity Y, −Unity Z)；时间为开战（FightStatistic.StartTime）后的秒数，按出生记录逐场对齐回放流的时钟。
 
-import type { SceneFile } from "../replay";
+import type { MatchReportExtras, PlayerReportExtra, SceneFile, UnitReportExtra } from "../replay/scene";
 import { unitClass } from "../replay/unit-class";
-import { ammoTable, unitTable } from "./tables";
+import { ammoTable, tablesVersion, unitTable } from "./tables";
 import { unitAppearance } from "./variants";
 import { alignStatus, initialStatus, readComponentFrame, readStatusFrame, recordSupplyStock, type SupplyStock } from "./unit-status";
 import type { UnitStatusTrack } from "../replay/unit-status";
@@ -13,18 +13,60 @@ import { Fields, sizedPacket, transforms, vector, WireError } from "./wire";
 
 // ---------------------------------------------------------------- 压缩包里的 JSON
 
+type RawNum = number | string | null | undefined;
+
+interface RawUnitData {
+  SpawnTime?: number | null;
+  Cost?: RawNum;
+  KilledCount?: RawNum;
+  BuildingDestroyedCount?: RawNum;
+  TotalDamageDealt?: RawNum;
+  TotalDamageReceived?: RawNum;
+  TotalSupplyPointsConsumed?: RawNum;
+  WasRefunded?: boolean | null;
+  WasAirdropped?: boolean | null;
+  SelfDestruction?: boolean | null;
+}
+
+interface RawPlayerStat {
+  OldRating?: RawNum;
+  NewRating?: RawNum;
+  TotalSpawnedUnitScore?: RawNum;
+  TotalRefundedUnitScore?: RawNum;
+  TotalKilledUnitScore?: RawNum;
+  TotalLostUnitScore?: RawNum;
+  TotalDamageDealt?: RawNum;
+  TotalDamageReceived?: RawNum;
+  SupplyPointsConsumed?: RawNum;
+  SupplyPointsConsumedFromAllies?: RawNum;
+  SupplyPointsConsumedByAllies?: RawNum;
+  CapturePointCount?: RawNum;
+  ObjectivesCaptured?: RawNum;
+  UnitData?: Record<string, RawUnitData>;
+  TransferredUnits?: Record<string, unknown>;
+}
+
 export interface ReplayModel {
   Id: number;
   ClientVersion?: string;
   Duration?: number;
   WinnerTeam?: number | null;
+  Summary?: {
+    Participants?: {
+      UserId?: number | string | null;
+      Id?: number | string | null;
+      Specs?: string | number[] | null;
+      OldRating?: RawNum;
+      NewRating?: RawNum;
+    }[];
+  };
   Details: {
     FightStatistic: {
       StartTime: number;
       TotalObjectiveZonesCount?: number | null;
-      Data?: Record<string, { UnitData?: Record<string, { SpawnTime?: number | null; Cost?: number | string | null }> }>;
+      Data?: Record<string, RawPlayerStat>;
     };
-    UnitInfos?: { UnitId: number; Options?: number[]; Cost?: number | string | null }[];
+    UnitInfos?: { UnitId: number; Options?: number[]; Cost?: RawNum }[];
     Units?: Record<string, { ClientId?: number | null; InfoIndex?: number | null }>;
     UnitDeaths?: { Time?: number | null; KillerNetId?: number | null; VictimNetId?: number | null }[];
   };
@@ -40,9 +82,106 @@ export { unitClass };
 
 // ---------------------------------------------------------------- 整理
 
-function recordedCost(raw: number | string | null | undefined) {
+function recordedCost(raw: RawNum) {
   const value = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** 解析战报里的非负数值（兼容十进制字符串、过滤 -1 等无效哨兵）。 */
+function validNumber(raw: RawNum): number | undefined {
+  const v = typeof raw === "string" && /^-?\d+(\.\d+)?$/.test(raw.trim()) ? Number(raw) : raw;
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+function decodeSpecs(raw: string | number[] | null | undefined): number[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.filter(n => typeof n === "number" && Number.isInteger(n) && n > 0);
+  if (typeof raw !== "string") return [];
+  try {
+    const bin = atob(raw);
+    const out: number[] = [];
+    for (let i = 0; i < bin.length; i++) {
+      const code = bin.charCodeAt(i);
+      if (code > 0) out.push(code);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function extractReportExtras(model: ReplayModel): MatchReportExtras | undefined {
+  const participants: Record<string, PlayerReportExtra> = {};
+  const unitMetrics: Record<string, UnitReportExtra> = {};
+  const ensurePlayer = (id: number) => (participants[String(id)] ??= { id });
+
+  for (const p of model.Summary?.Participants ?? []) {
+    const id = validNumber(p.UserId ?? p.Id);
+    if (id === undefined) continue;
+    const entry = ensurePlayer(id);
+    const specs = decodeSpecs(p.Specs);
+    if (specs.length) entry.specs = specs;
+    const oldR = validNumber(p.OldRating);
+    const newR = validNumber(p.NewRating);
+    if (oldR !== undefined) entry.oldRating = oldR;
+    if (newR !== undefined) entry.newRating = newR;
+  }
+
+  const transferredFrom = new Map<string, number>();
+  for (const [playerKey, stat] of Object.entries(model.Details.FightStatistic.Data ?? {})) {
+    const pid = Number(playerKey);
+    if (!Number.isSafeInteger(pid)) continue;
+    for (const unitKey of Object.keys(stat.TransferredUnits ?? {})) transferredFrom.set(unitKey, pid);
+  }
+
+  for (const [playerKey, stat] of Object.entries(model.Details.FightStatistic.Data ?? {})) {
+    const pid = Number(playerKey);
+    if (!Number.isSafeInteger(pid)) continue;
+    const fields: [keyof PlayerReportExtra, number | undefined][] = [
+      ["oldRating", validNumber(stat.OldRating)],
+      ["newRating", validNumber(stat.NewRating)],
+      ["spawnedScore", validNumber(stat.TotalSpawnedUnitScore)],
+      ["refundedScore", validNumber(stat.TotalRefundedUnitScore)],
+      ["killedScore", validNumber(stat.TotalKilledUnitScore)],
+      ["lostScore", validNumber(stat.TotalLostUnitScore)],
+      ["damageDealt", validNumber(stat.TotalDamageDealt)],
+      ["damageReceived", validNumber(stat.TotalDamageReceived)],
+      ["supplyConsumed", validNumber(stat.SupplyPointsConsumed)],
+      ["supplyFromAllies", validNumber(stat.SupplyPointsConsumedFromAllies)],
+      ["supplyByAllies", validNumber(stat.SupplyPointsConsumedByAllies)],
+      ["captureCount", validNumber(stat.CapturePointCount ?? stat.ObjectivesCaptured)],
+    ];
+    if (fields.some(([, v]) => v !== undefined)) {
+      const entry = ensurePlayer(pid);
+      for (const [k, v] of fields) {
+        if (v !== undefined) (entry as unknown as Record<string, number>)[k] = v;
+      }
+    }
+    for (const [unitKey, ud] of Object.entries(stat.UnitData ?? {})) {
+      const extra: UnitReportExtra = {};
+      const dd = validNumber(ud.TotalDamageDealt);
+      const dr = validNumber(ud.TotalDamageReceived);
+      const kc = validNumber(ud.KilledCount);
+      const bd = validNumber(ud.BuildingDestroyedCount);
+      const sc = validNumber(ud.TotalSupplyPointsConsumed);
+      if (dd !== undefined) extra.damageDealt = dd;
+      if (dr !== undefined) extra.damageReceived = dr;
+      if (kc !== undefined) extra.killedCount = kc;
+      if (bd !== undefined) extra.buildingDestroyed = bd;
+      if (sc !== undefined) extra.supplyConsumed = sc;
+      if (ud.WasRefunded) extra.wasRefunded = true;
+      if (ud.WasAirdropped) extra.wasAirdropped = true;
+      if (ud.SelfDestruction) extra.selfDestructed = true;
+      const from = transferredFrom.get(unitKey);
+      if (from !== undefined && from !== pid) extra.transferredFrom = from;
+      if (Object.keys(extra).length) unitMetrics[unitKey] = extra;
+    }
+  }
+
+  const client = (model.ClientVersion ?? "").trim();
+  const catalogMatched = client ? client === tablesVersion || client.startsWith(`${tablesVersion}.`) : null;
+  if (!Object.keys(participants).length && !Object.keys(unitMetrics).length) return undefined;
+  return { catalogVersion: tablesVersion, catalogMatched, participants, unitMetrics };
 }
 
 type Xyz = [number, number, number];
@@ -286,6 +425,7 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
     if (team === "alpha" || team === "bravo") players.push({ id: p.id, name: p.name ?? "", team });
   }
 
+  const report = extractReportExtras(model);
   return {
     format: 1,
     match: model.Id,
@@ -308,6 +448,7 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
     deaths: deaths.map(([t, k, v]) => [r2(t), k, v]),
     control,
     zoneCount: stats.TotalObjectiveZonesCount ?? null,
+    ...(report ? { report } : {}),
   };
 }
 

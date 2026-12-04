@@ -12,6 +12,42 @@ import { isAirborneType, maxSpeedOf, modelKindOf, UnitType } from "./unit-kinds"
 
 // ---------------------------------------------------------------- 文件格式
 
+export interface PlayerReportExtra {
+  id: number;
+  specs?: number[];
+  oldRating?: number;
+  newRating?: number;
+  spawnedScore?: number;
+  refundedScore?: number;
+  killedScore?: number;
+  lostScore?: number;
+  damageDealt?: number;
+  damageReceived?: number;
+  supplyConsumed?: number;
+  supplyFromAllies?: number;
+  supplyByAllies?: number;
+  captureCount?: number;
+}
+
+export interface UnitReportExtra {
+  damageDealt?: number;
+  damageReceived?: number;
+  killedCount?: number;
+  buildingDestroyed?: number;
+  supplyConsumed?: number;
+  wasRefunded?: boolean;
+  wasAirdropped?: boolean;
+  selfDestructed?: boolean;
+  transferredFrom?: number;
+}
+
+export interface MatchReportExtras {
+  catalogVersion: string;
+  catalogMatched: boolean | null;
+  participants: Record<string, PlayerReportExtra>;
+  unitMetrics: Record<string, UnitReportExtra>;
+}
+
 export interface SceneFile {
   format: 1;
   match: number;
@@ -46,6 +82,8 @@ export interface SceneFile {
   zoneCount?: number | null;
   /** 目标区轮廓（场景坐标）；场景文件里没有时由查看器按地图补上。 */
   zones?: { uid: number; name: string; outline: [number, number][] }[];
+  /** 从 replay_model.json 无损保留的战报扩展字段，供复盘分析与未来 LLM 消费。 */
+  report?: MatchReportExtras;
 }
 
 // ---------------------------------------------------------------- 取样用的结构
@@ -108,9 +146,11 @@ export interface SceneAmmo { name: string; kind: ProjectileKind; trajectory: num
 
 export interface ReplayScene {
   match: number;
+  client: string;
   map: string | null;
   mapName: string;
   duration: number;
+  winner: "alpha" | "bravo" | null;
   players: SceneFile["players"];
   units: SceneUnit[];
   byId: Map<number, SceneUnit>;
@@ -126,6 +166,7 @@ export interface ReplayScene {
   control: SceneFile["control"];
   zoneCount: number | null;
   zones: NonNullable<SceneFile["zones"]>;
+  report?: MatchReportExtras;
 }
 
 /** 残骸留在原地的最长时间（秒）；回放流更早移除对象时以移除为准。 */
@@ -159,13 +200,14 @@ export function prepareScene(file: SceneFile): ReplayScene {
     .map(([t, shooter, ammo, target, x, y, z]) => ({ t, shooter, ammo, target, point: x === undefined ? null : { x, y, z } }))
     .sort((a, b) => a.t - b.t);
   return {
-    match: file.match, map: file.map, mapName: file.mapName, duration: file.duration, players: file.players,
+    match: file.match, client: file.client ?? "", map: file.map, mapName: file.mapName, duration: file.duration, winner: file.winner ?? null, players: file.players,
     units, byId: new Map(units.map(u => [u.id, u])), missiles, shots,
     ammo: new Map(Object.entries(file.ammo).flatMap(([k, v]) => (v ? [[Number(k), v] as const] : []))),
     buildingDestructions: file.buildingDestructions ?? [],
     supplies: file.supplies ?? [],
-      supplyExplosions: file.supplyExplosions ?? [],
+    supplyExplosions: file.supplyExplosions ?? [],
     deaths: file.deaths, control: file.control, zoneCount: file.zoneCount ?? null, zones: file.zones ?? [],
+    ...(file.report ? { report: file.report } : {}),
   };
 }
 
