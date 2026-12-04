@@ -102,6 +102,7 @@ export class UnitLayer {
   private quat = new Quaternion();
   private scaleVec = new Vector3();
   private worldPerPixel = 1;
+  private viewDistance = 1800;
   private density = 1;
   private theme: ReplayTheme;
   /** 林地闪烁用的墙钟秒数（与对局时间无关，暂停时也在闪）。 */
@@ -197,8 +198,9 @@ export class UnitLayer {
   }
 
   /** 每帧开始时调用。worldPerPixel 为当前视距下一个屏幕像素对应的世界长度，seconds 为墙钟秒数（驱动林地闪烁）。 */
-  begin(worldPerPixel: number, seconds = 0) {
+  begin(worldPerPixel: number, seconds = 0, viewDistance = 1800) {
     this.worldPerPixel = worldPerPixel;
+    this.viewDistance = viewDistance;
     this.time.value = seconds;
     this.coverCount = 0;
     // 拉得很远时整体略缩，密集处少些重叠
@@ -280,7 +282,7 @@ export class UnitLayer {
       b.body.count = b.count;
       b.depth.count = b.count;
       b.body.visible = b.depth.visible = b.count > 0;
-      b.materials.setScale(b.scale);
+      b.materials.setScale(b.scale, this.viewDistance);
       if (b.count) {
         b.body.instanceMatrix.clearUpdateRanges();
         b.body.instanceMatrix.addUpdateRange(0, b.count * 16);

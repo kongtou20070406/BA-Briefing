@@ -38,6 +38,7 @@ vec3 lit(vec3 base, vec3 n) {
 
 const unitVertex = /* glsl */ `
 uniform float uScale;
+uniform float uViewDist;
 attribute float tone;
 attribute float fade;
 attribute vec2 cover;
@@ -51,9 +52,12 @@ varying float vFade;
 varying vec2 vCover;
 void main() {
   mat4 model = modelMatrix * instanceMatrix;
-  vec4 world = model * vec4(position * uScale, 1.0);
-  vWorld = world.xyz;
   vOrtho = projectionMatrix[3][3];
+  vec3 instOrigin = (model * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  // 透视模式下按实例到相机的实际距离做部分尺度补偿：保留近大远小的真实空间纵深，同时防止低仰角前景单位膨胀遮屏或远处消失。
+  float perspComp = vOrtho > 0.5 ? 1.0 : mix(1.0, clamp(length(cameraPosition - instOrigin) / max(uViewDist, 1.0), 0.34, 2.3), 0.55);
+  vec4 world = model * vec4(position * (uScale * perspComp), 1.0);
+  vWorld = world.xyz;
   vNormal = normalize(mat3(model) * normal);
   vColor = instanceColor;
   vTone = tone;
@@ -106,18 +110,19 @@ void main() {
 
 export function unitMaterials(light: LightUniforms, theme: ReplayTheme, grounded: boolean, pixelRatio: number | { value: number }, time: { value: number }) {
   const scale = { value: 1 };
+  const viewDist = { value: 1800 };
   const cover = { value: theme.unit.cover }, flicker = { value: theme.unit.coverFlicker };
   const fill = { value: theme.unit.fill }, rim = { value: theme.unit.rim }, scan = { value: theme.unit.scan };
   // 先只写深度，再按深度相等着色：半透明模型只显示最前面的一层面，不会透出自身背面和内部的杂乱交线
   const depth = new ShaderMaterial({
-    uniforms: { uScale: scale },
+    uniforms: { uScale: scale, uViewDist: viewDist },
     vertexShader: unitVertex,
     fragmentShader: "void main() { gl_FragColor = vec4(0.0); }",
     colorWrite: false,
     transparent: true,
   });
   const body = new ShaderMaterial({
-    uniforms: { ...light, uScale: scale, uGrounded: { value: grounded ? 1 : 0 }, uFill: fill, uRim: rim, uScan: scan, uPixelRatio: typeof pixelRatio === "number" ? { value: pixelRatio } : pixelRatio, uTime: time, uCover: cover, uCoverFlicker: flicker },
+    uniforms: { ...light, uScale: scale, uViewDist: viewDist, uGrounded: { value: grounded ? 1 : 0 }, uFill: fill, uRim: rim, uScan: scan, uPixelRatio: typeof pixelRatio === "number" ? { value: pixelRatio } : pixelRatio, uTime: time, uCover: cover, uCoverFlicker: flicker },
     vertexShader: unitVertex,
     fragmentShader: unitFragment,
     transparent: true,
@@ -127,8 +132,8 @@ export function unitMaterials(light: LightUniforms, theme: ReplayTheme, grounded
   return {
     depth,
     body,
-    /** 每帧按视距更新模型缩放。 */
-    setScale(modelScale: number) { scale.value = modelScale; },
+    /** 每帧按视距更新模型缩放与透视参考焦距。 */
+    setScale(modelScale: number, focalDist = 1800) { scale.value = modelScale; viewDist.value = focalDist; },
     setTheme(t: ReplayTheme) {
       fill.value = t.unit.fill; rim.value = t.unit.rim; scan.value = t.unit.scan;
       cover.value = t.unit.cover; flicker.value = t.unit.coverFlicker;
@@ -364,8 +369,9 @@ void main() {
     color = mix(color, uRoad, cover.g * 0.75);
     #endif
     // 林冠是一层高 uCanopy 米的薄板：沿视线从冠顶高度往下找第一处林地。
-    // 冠顶处命中画顶面，更低处命中画朝向镜头的侧壁；俯视时视线垂直，退化成平铺的林地
-    vec2 lean = toCamera.xz / max(toCamera.y, 0.25) * uCanopy;
+    // 超低俯仰角时平滑收敛水平偏移，防止五层采样拉成锯齿切片。
+    float grazing = smoothstep(0.06, 0.45, toCamera.y);
+    vec2 lean = toCamera.xz / max(toCamera.y, 0.34) * uCanopy * mix(0.35, 1.0, grazing);
     vec2 top = vWorld.xz + lean;
     float seen = forestAt(top);
     // 顶面：半透明的林冠色，底图的明暗起伏透得出来；边缘一圈略亮，读得出林子的轮廓

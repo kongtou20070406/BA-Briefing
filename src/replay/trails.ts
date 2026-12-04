@@ -24,6 +24,9 @@ export class TrailLayer {
   private mesh: Mesh;
   private count = 0;
   private forward = new Vector3();
+  private camPos = new Vector3();
+  private perspective = false;
+  private toCam = new Vector3();
   private normal = new Vector3();
   private delta = new Vector3();
 
@@ -77,6 +80,8 @@ export class TrailLayer {
   begin(camera: Camera, core: number) {
     this.count = 0;
     camera.getWorldDirection(this.forward);
+    this.perspective = camera.projectionMatrix.elements[15] < 0.5;
+    if (this.perspective) camera.getWorldPosition(this.camPos);
     (this.mesh.material as ShaderMaterial).uniforms.uCore.value = core;
   }
 
@@ -85,7 +90,13 @@ export class TrailLayer {
     if (this.count >= this.capacity) return;
     this.delta.subVectors(b, a);
     if (this.delta.lengthSq() < 1e-6) return;
-    this.normal.crossVectors(this.delta, this.forward).normalize();
+    const viewDir = this.perspective
+      ? this.toCam.set(this.camPos.x - (a.x + b.x) * 0.5, this.camPos.y - (a.y + b.y) * 0.5, this.camPos.z - (a.z + b.z) * 0.5)
+      : this.forward;
+    this.normal.crossVectors(this.delta, viewDir);
+    if (this.normal.lengthSq() < 1e-6) this.normal.set(-this.delta.z, 0, this.delta.x);
+    if (this.normal.lengthSq() < 1e-6) return;
+    this.normal.normalize();
     const k = this.count++;
     const n = this.normal;
     const put = (v: number, p: Vector3, side: number, width: number, fade: number) => {

@@ -144,6 +144,8 @@ export class ReplayViewer {
   private pointer: { x: number; y: number } | null = null;
   private touchPan = true;
   private readonly unitLabelsButton = html("button", "", "兵牌");
+  private readonly projectionButton = html("button", "", "正交");
+  private projectionSelect: HTMLSelectElement | null = null;
   private follow: UnitFollow | null = null;
   private zoneTags: HTMLSpanElement[] = [];
   private flickerTimer = 0;
@@ -488,7 +490,8 @@ export class ReplayViewer {
     panel.append(this.captionControl("sizePercent", "报幕大小"), this.captionControl("opacityPercent", "报幕不透明度"));
     const projection = html("select");
     projection.append(new Option("正交", "orthographic"), new Option("透视", "perspective"));
-    projection.onchange = () => this.stage.setProjection(projection.value as Projection);
+    projection.onchange = () => this.setProjectionMode(projection.value as Projection);
+    this.projectionSelect = projection;
     const projectionRow = html("label", "rv-option-row", "投影方式");
     projectionRow.append(projection);
     panel.append(projectionRow, percentOption("景深", 0, value => this.stage.setDepthOfField(value)));
@@ -693,6 +696,11 @@ export class ReplayViewer {
     labels.type = "button";
     labels.setAttribute("aria-pressed", String(this.layers.unitLabels));
     labels.onclick = () => this.setLayer("unitLabels", !this.layers.unitLabels);
+    const proj = this.projectionButton;
+    proj.type = "button";
+    proj.title = "切换正交 / 透视投影";
+    proj.setAttribute("aria-pressed", String(this.stage.currentProjection === "perspective"));
+    proj.onclick = () => this.setProjectionMode(this.stage.currentProjection === "perspective" ? "orthographic" : "perspective");
     const drag = html("button", "", "平移");
     drag.type = "button";
     const updateDrag = () => {
@@ -712,11 +720,19 @@ export class ReplayViewer {
       this.stopFollowing();
       this.stage.zoomAt(factor);
     };
-    tools.append(labels, drag,
+    tools.append(labels, proj, drag,
       button("+", "放大", () => zoom(0.75)),
       button("−", "缩小", () => zoom(1 / 0.75)),
       button("全图", "查看全图", () => this.frameObjectives()));
     return tools;
+  }
+
+  private setProjectionMode(projection: Projection) {
+    this.stage.setProjection(projection);
+    if (this.projectionSelect) this.projectionSelect.value = projection;
+    const isPersp = projection === "perspective";
+    this.projectionButton.setAttribute("aria-pressed", String(isPersp));
+    this.projectionButton.textContent = isPersp ? "透视" : "正交";
   }
 
   private fullscreenButton() {
@@ -1016,7 +1032,7 @@ export class ReplayViewer {
   private drawAt(time: number, animationTime: number) {
     const wpp = this.stage.worldPerPixel;
     this.units.showPads = this.layers.pads;
-    this.units.begin(wpp, animationTime);
+    this.units.begin(wpp, animationTime, this.stage.viewDistance);
     this.trails.begin(this.stage.camera, this.theme.trail.corePx / this.theme.trail.glowPx);
     this.projectiles.begin(wpp);
     this.effects.begin(wpp);

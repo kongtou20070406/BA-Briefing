@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { computePinchStep } from "../src/replay/stage";
+import { computePinchStep, MAX_TILT, MIN_TILT } from "../src/replay/stage";
 
 const point = (x: number, y = 0) => ({ x, y });
 
@@ -38,5 +38,11 @@ describe("computePinchStep", () => {
     const step = computePinchStep(point(5, 10), point(45, 10), point(0), point(40));
     expect(step.dYaw).toBeCloseTo(0.03);
     expect(step.dTilt).toBeCloseTo(-0.04);
+  });
+
+  test("allows low-pitch cinematic tilt down to ~3.4 degrees", () => {
+    expect(MIN_TILT).toBeLessThanOrEqual(0.08);
+    expect(MIN_TILT).toBeGreaterThan(0);
+    expect(MAX_TILT).toBeLessThan(Math.PI / 2);
   });
 });
