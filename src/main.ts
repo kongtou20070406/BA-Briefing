@@ -83,8 +83,6 @@ const reviewPanel = mountReviewPanel($("review-host"), viewer, {
   createToolkit: () => reviewPanel.createToolkit(),
 };
 
-setTab(activeTab);
-
 // ---------------------------------------------------------------- 主题
 
 const themeSelect = $<HTMLSelectElement>("theme");
@@ -396,5 +394,6 @@ viewer.onChange = sync;
 
 $("trail-open").onclick = () => { if (!busy) void viewer.openTrailMap(); };
 
+setTab(activeTab);
 if (new URLSearchParams(location.search).has("models")) void setGallery(true);
 void openShowcase();
