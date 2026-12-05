@@ -4,15 +4,18 @@
 
 import { Color, Vector3 } from "three";
 
-import { FLASH_SECONDS, IMPACT_SECONDS, PULSE_SECONDS, type EffectLayer } from "./effects";
+import bank from "../replay-soundbank/bank.json";
+import { FLASH_SECONDS, IMPACT_SECONDS, NUCLEAR_SECONDS, PULSE_SECONDS, type EffectLayer } from "./effects";
 import { projectileKinds, type ModelKind, type ProjectileKind } from "./models";
 import type { ObjectiveLayer, ZoneOwner } from "./objectives";
 import { projectileStyle, type ProjectileLayer } from "./projectiles";
-import { flightAt, heading, lastBreak, lowerBound, sampleTrack, shotFlight, unitPhase, type Flight, type Point3, type ReplayScene, type SceneUnit } from "./scene";
+import { flightAt, heading, lastBreak, lowerBound, sampleTrack, shotFlight, unitPhase, type Flight, type Point3, type ReplayScene, type SceneMissile, type SceneUnit } from "./scene";
 import type { ReplayTerrain } from "./terrain";
 import type { PlayerStyle, ReplayTheme } from "./theme";
 import { appendTrail, type TrailLayer } from "./trails";
 import type { UnitLayer } from "./unit-layer";
+
+const nuclearAmmo = new Set<number>(bank.nuclear);
 
 export interface MatchLayers {
   units: UnitLayer;
@@ -25,8 +28,8 @@ export interface MatchLayers {
 
 export interface MatchOptions { trails: boolean; shots: boolean; bullets: boolean; cover: boolean; garrison: boolean }
 
-/** 开火记录里最长的飞行时间加落点圈：更早的开火不必再看。 */
-const SHOT_WINDOW = 60 + IMPACT_SECONDS;
+/** 开火记录里最长的飞行时间加落点/核爆特效时长：更早的开火不必再看。 */
+const SHOT_WINDOW = 60 + NUCLEAR_SECONDS;
 
 export const clock = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
@@ -81,6 +84,27 @@ export class MatchPlayback {
 
   private ammoKind(id: number): ProjectileKind {
     return this.scene.ammo.get(id)?.kind ?? "missile";
+  }
+
+  private isNuclear(id: number): boolean {
+    return nuclearAmmo.has(id) || /\b(nuke|nuclear)\b/i.test(this.scene.ammo.get(id)?.name ?? "");
+  }
+
+  /** 判断核弹头是真正引爆（贴地/末段俯冲或周边短时集群阵亡）而非高空被防空拦截。 */
+  private nuclearDetonated(m: SceneMissile, endRaw: Point3): boolean {
+    let terminalY = endRaw.y;
+    const i = m.track.length - 4;
+    if (i >= 4 && m.track[i] > m.track[i - 4]) {
+      const dt = Math.min(0.25, Math.max(0, m.end - m.track[i]));
+      terminalY += Math.min(0, m.track[i + 2] - m.track[i - 2]) * dt / (m.track[i] - m.track[i - 4]);
+    }
+    if (terminalY < this.layers.terrain.rawHeight(endRaw.x, endRaw.z) + 45) return true;
+    const deaths = this.scene.deaths;
+    for (let k = lowerBound(deaths, m.end - 0.6, d => d[0]); k < deaths.length && deaths[k][0] <= m.end + 0.8; k++) {
+      const u = this.scene.byId.get(deaths[k][2]);
+      if (u && sampleTrack(u.track, deaths[k][0], back) && Math.hypot(back.x - endRaw.x, back.z - endRaw.z) < 360) return true;
+    }
+    return false;
   }
 
   /** 战报使用队伍本身的颜色，独立查看器按观察者所在一方换算。 */
@@ -190,7 +214,9 @@ export class MatchPlayback {
     const { projectiles, effects, trails } = this.layers;
     for (const m of this.scene.missiles) {
       if (m.born > t) break;
-      if (t >= m.end + IMPACT_SECONDS) continue;
+      const nuke = this.isNuclear(m.ammo);
+      const maxAge = nuke ? NUCLEAR_SECONDS : IMPACT_SECONDS;
+      if (t >= m.end + maxAge) continue;
       const kind = this.ammoKind(m.ammo);
       const style = projectileStyle[kind];
       if (t - m.born < FLASH_SECONDS && sampleTrack(m.track, m.born, pos)) {
@@ -207,9 +233,15 @@ export class MatchPlayback {
         trailFloor = m.born;
         trailTerrain = this.layers.terrain;
         appendTrail(trails, trackAt, t, style.trailSeconds, this.kindColors[kind], theme.trail.glowPx * style.width * wpp, style.gain, 10);
-      } else if (sampleTrack(m.track, m.end, pos)) {
-        pos.y = this.layers.terrain.liftY(pos.x, pos.y, pos.z);
-        effects.impact(pos, this.scene.ammo.get(m.ammo)?.aoe ?? 0, t - m.end);
+      } else if (sampleTrack(m.track, m.end, raw)) {
+        const age = t - m.end;
+        if (nuke && this.nuclearDetonated(m, raw)) {
+          pos.set(raw.x, this.layers.terrain.height(raw.x, raw.z), raw.z);
+          effects.nuclear(pos, Math.max(this.scene.ammo.get(m.ammo)?.aoe ?? 280, 260), age);
+        } else if (age < IMPACT_SECONDS) {
+          pos.set(raw.x, this.layers.terrain.liftY(raw.x, raw.y, raw.z), raw.z);
+          effects.impact(pos, this.scene.ammo.get(m.ammo)?.aoe ?? 0, age);
+        }
       }
     }
   }
@@ -235,8 +267,13 @@ export class MatchPlayback {
         trailFlight = f;
         trailStart = s.t;
         appendTrail(trails, flightTrail, t, Math.min(style.trailSeconds, f.duration), this.kindColors[kind], theme.trail.glowPx * style.width * wpp, style.gain, kind === "bullet" ? 2 : 8);
-      } else if (kind !== "bullet" && age < f.duration + IMPACT_SECONDS) {
-        effects.impact(f.to, Math.max(f.aoe, 2), age - f.duration);
+      } else if (kind !== "bullet") {
+        const impAge = age - f.duration;
+        if (this.isNuclear(s.ammo) && impAge < NUCLEAR_SECONDS) {
+          effects.nuclear(f.to, Math.max(f.aoe, 260), impAge);
+        } else if (impAge < IMPACT_SECONDS) {
+          effects.impact(f.to, Math.max(f.aoe, 2), impAge);
+        }
       }
     }
   }

@@ -310,22 +310,24 @@ describe("3D 真实点亮视野（建筑/林地/地形 256×256 逐格射线）�
     expect(visOffAgain.get(201)?.state).toBe("hidden");
   });
 
-  it("软膝非线性地形起伏增强充分拉大交战区高差并平滑约束边角孤峰", () => {
+  it("默认 1.0× 保持真实原生高程，手动调高倍率（如 2.0×）时平滑放大并软膝约束边角孤峰", () => {
     // 构造 90% 交战区高差 18m（100..118m）+ 5% 边角孤峰至 180m 的典型战场地貌
     const samples = new Float32Array(2000);
     for (let i = 0; i < 1900; i++) samples[i] = 100 + (i / 1900) * 18;
     for (let i = 1900; i < 2000; i++) samples[i] = 118 + ((i - 1900) / 100) * 62;
-    const t = computeReliefTransform(samples, 1.0);
-    expect(t.scale).toBeGreaterThan(5.0);
-    const coreVis = t.mapY(118) - t.mapY(100);
-    expect(coreVis).toBeGreaterThan(120);
-    // 单调递增且边角峰平滑压缩不爆表
-    expect(t.mapY(180)).toBeGreaterThan(t.mapY(140));
-    expect(t.mapY(140)).toBeGreaterThan(t.mapY(118));
-    expect(t.mapY(180) - t.mapY(100)).toBeLessThan(460);
-    // 真实 1× 模式下退化为恒等映射
-    const flat = computeReliefTransform(samples, 0);
-    expect(flat.scale).toBe(1);
-    expect(flat.mapY(140)).toBe(140);
+    // 默认 1.0× 严格恒等映射（零山体鼓包畸变）
+    const native = computeReliefTransform(samples, 1.0);
+    expect(native.scale).toBe(1);
+    expect(native.mapY(100)).toBe(100);
+    expect(native.mapY(118)).toBe(118);
+    expect(native.mapY(140)).toBe(140);
+    expect(native.mapY(180)).toBe(180);
+    // 手动 2.0× 起伏：核心区精确 2×，边角峰单调递增且软膝平滑压缩
+    const boosted = computeReliefTransform(samples, 2.0);
+    expect(boosted.scale).toBeCloseTo(2.0, 5);
+    expect(boosted.mapY(118) - boosted.mapY(100)).toBeCloseTo(36, 1);
+    expect(boosted.mapY(180)).toBeGreaterThan(boosted.mapY(140));
+    expect(boosted.mapY(140)).toBeGreaterThan(boosted.mapY(118));
+    expect(boosted.mapY(180) - boosted.mapY(100)).toBeLessThan(160);
   });
 });

@@ -14,6 +14,7 @@ import {
   PlaneGeometry,
   Points,
   ShaderMaterial,
+  SphereGeometry,
   type Scene,
 } from "three";
 
@@ -23,6 +24,7 @@ export const PULSE_SECONDS = 1.65;
 export const FLASH_SECONDS = 0.36;
 export const IMPACT_SECONDS = 1.2;
 export const SUPPLY_BLAST_SECONDS = 1.4;
+export const NUCLEAR_SECONDS = 5.5;
 
 interface Point3 { x: number; y: number; z: number }
 
@@ -67,6 +69,8 @@ export class EffectLayer {
   private impacts;
   private marks;
   private supplyBlasts;
+  private nuclearWaves;
+  private nuclearDomes: { mesh: InstancedMesh; progress: InstancedBufferAttribute; count: number };
   private flashes: Points;
   private flashPos: Float32BufferAttribute;
   private flashPower: Float32BufferAttribute;
@@ -137,6 +141,88 @@ export class EffectLayer {
         #include <colorspace_fragment>
       }`, {}, 5, true);
 
+    // 核爆地面冲击波与灼热地晕：初爆致盲白金闪光 + 锐利马赫杆扩散环 + 次级琥珀热浪（无贴图、空闲零绘制）
+    this.nuclearWaves = groundQuads(scene, 16, /* glsl */ `
+      varying vec2 vUv;
+      varying float vProgress;
+      void main() {
+        float r = length(vUv);
+        if (r > 1.0) discard;
+        float p = vProgress;
+        float aa = max(0.007, fwidth(r));
+        // 1. 瞬时核心闪光（前 14% 进度明亮收缩，不把整片压成纯白死块）
+        float flash = exp(-r * r * mix(8.0, 22.0, p)) * pow(1.0 - smoothstep(0.0, 0.24, p), 1.8);
+        // 2. 主超压冲击波前锋环（快速扩展至半径 0.98，边缘锐利带内侧微晕）
+        float shockR = mix(0.14, 0.98, 1.0 - pow(1.0 - p, 2.3));
+        float shockRing = (1.0 - smoothstep(0.012, 0.018 + aa * 1.8, abs(r - shockR))) * pow(1.0 - p, 0.75);
+        float shockTrail = exp(-max(0.0, shockR - r) * 18.0) * step(r, shockR) * 0.30 * pow(1.0 - p, 1.1);
+        // 3. 次级琥珀热辐射圈与地面灼热余烬晕
+        float wave2R = mix(0.08, 0.68, 1.0 - pow(1.0 - p, 1.75));
+        float wave2 = (1.0 - smoothstep(0.016, 0.026 + aa * 1.8, abs(r - wave2R))) * 0.55 * pow(1.0 - p, 1.15);
+        float scorch = exp(-r * r * 6.5) * 0.42 * pow(1.0 - p, 1.1);
+        vec3 flashCol = vec3(1.0, 0.94, 0.78) * (1.45 * flash);
+        vec3 ringCol = mix(vec3(1.0, 0.78, 0.38), vec3(1.0, 0.38, 0.08), p) * (1.25 * shockRing + shockTrail);
+        vec3 emberCol = vec3(1.0, 0.42, 0.08) * (wave2 + scorch);
+        vec3 col = flashCol + ringCol + emberCol;
+        float alpha = clamp(flash * 0.9 + shockRing * 0.92 + shockTrail + wave2 * 0.62 + scorch, 0.0, 0.95);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }`, {}, 7);
+
+    // 核爆三维升腾火球与热穹顶（轻量化 20×14 实例化球体，标准透明混合呈现清晰白金核心-琥珀火球层次，无核爆时零绘制）
+    const domeGeo = new SphereGeometry(1, 20, 14);
+    const domeProg = new InstancedBufferAttribute(new Float32Array(16), 1).setUsage(DynamicDrawUsage);
+    domeGeo.setAttribute("progress", domeProg);
+    const domeMesh = new InstancedMesh(domeGeo, new ShaderMaterial({
+      vertexShader: /* glsl */ `
+        attribute float progress;
+        varying vec3 vNormal;
+        varying vec3 vWorld;
+        varying float vProgress;
+        varying float vLocalY;
+        void main() {
+          vProgress = progress;
+          vLocalY = position.y;
+          mat4 model = modelMatrix * instanceMatrix;
+          vec4 world = model * vec4(position, 1.0);
+          vWorld = world.xyz;
+          vNormal = normalize(mat3(model) * normal);
+          gl_Position = projectionMatrix * viewMatrix * world;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying vec3 vNormal;
+        varying vec3 vWorld;
+        varying float vProgress;
+        varying float vLocalY;
+        void main() {
+          vec3 n = normalize(vNormal);
+          vec3 v = normalize(cameraPosition - vWorld);
+          float facing = max(dot(n, v), 0.0);
+          float core = pow(facing, 1.15);
+          float topHeat = smoothstep(-0.7, 0.85, vLocalY);
+          // 中心炽白金 -> 中层熔金橙 -> 边缘炽热深琥珀，避免过曝成平白椭圆
+          vec3 whiteHot = vec3(1.0, 0.96, 0.82);
+          vec3 goldFire = vec3(1.0, 0.58, 0.14);
+          vec3 deepEmber = vec3(0.82, 0.22, 0.03);
+          float heat = clamp(core * (1.0 - 0.55 * vProgress) + 0.18 * topHeat, 0.0, 1.0);
+          vec3 col = mix(deepEmber, goldFire, smoothstep(0.15, 0.62, heat));
+          col = mix(col, whiteHot, smoothstep(0.65, 0.98, heat) * (1.0 - 0.65 * vProgress));
+          float fade = pow(1.0 - vProgress, 1.15);
+          float alpha = clamp((0.22 + 0.72 * pow(facing, 0.85)) * fade * (0.62 + 0.38 * topHeat), 0.0, 0.90);
+          gl_FragColor = vec4(col * mix(1.35, 1.0, vProgress), alpha);
+          #include <colorspace_fragment>
+        }`,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+    }), 16);
+    domeMesh.instanceMatrix.setUsage(DynamicDrawUsage);
+    domeMesh.frustumCulled = false;
+    domeMesh.renderOrder = 8;
+    domeMesh.visible = false;
+    scene.add(domeMesh);
+    this.nuclearDomes = { mesh: domeMesh, progress: domeProg, count: 0 };
+
     const geo = new BufferGeometry();
     this.flashPos = new Float32BufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
     this.flashPower = new Float32BufferAttribute(new Float32Array(capacity), 1).setUsage(DynamicDrawUsage);
@@ -183,6 +269,8 @@ export class EffectLayer {
     this.impacts.count = 0;
     this.marks.count = 0;
     this.supplyBlasts.count = 0;
+    this.nuclearWaves.count = 0;
+    this.nuclearDomes.count = 0;
     this.flashCount = 0;
   }
 
@@ -227,6 +315,30 @@ export class EffectLayer {
     q.progress.setX(q.count++, progress);
   }
 
+  /** 核爆视觉：地面超压冲击波环 + 升腾白金-琥珀热球，无额外贴图、空闲零绘制。 */
+  nuclear(position: Point3, radius: number, age: number) {
+    if (age < 0 || age >= NUCLEAR_SECONDS) return;
+    const p = age / NUCLEAR_SECONDS;
+    const w = this.nuclearWaves;
+    if (w.count < w.mesh.instanceMatrix.count) {
+      const r = Math.max(radius * 1.45, 360, 28 * this.worldPerPixel);
+      this.matrix.makeScale(r, 1, r).setPosition(position.x, position.y + 1.4, position.z);
+      w.mesh.setMatrixAt(w.count, this.matrix);
+      w.progress.setX(w.count++, p);
+    }
+    const d = this.nuclearDomes;
+    if (d.count < d.mesh.instanceMatrix.count) {
+      const baseR = Math.max(radius * 0.42, 120);
+      const grow = 0.28 + 0.72 * (1 - (1 - p) ** 2.4);
+      const rx = baseR * grow * (1 + 0.32 * p);
+      const ry = baseR * grow * (0.95 - 0.20 * p);
+      const riseY = Math.max(12, baseR * (0.12 + 1.15 * Math.pow(p, 0.72)));
+      this.matrix.makeScale(rx, ry, rx).setPosition(position.x, position.y + riseY, position.z);
+      d.mesh.setMatrixAt(d.count, this.matrix);
+      d.progress.setX(d.count++, p);
+    }
+  }
+
   /** 开火短闪：age 为当前时间减开火时间（秒），size 按武器放大或缩小。 */
   flash(position: Point3, age: number, size = 1) {
     if (age < 0 || age >= FLASH_SECONDS || size <= 0 || this.flashCount >= this.flashPower.count) return;
@@ -236,7 +348,7 @@ export class EffectLayer {
   }
 
   end() {
-    for (const q of [this.pulses, this.impacts, this.marks, this.supplyBlasts]) {
+    for (const q of [this.pulses, this.impacts, this.marks, this.supplyBlasts, this.nuclearWaves, this.nuclearDomes]) {
       q.mesh.count = q.count;
       q.mesh.visible = q.count > 0;
       q.mesh.instanceMatrix.needsUpdate = true;
@@ -250,7 +362,15 @@ export class EffectLayer {
     this.flashSize.needsUpdate = true;
   }
 
-  get stats() { return { pulses: this.pulses.count, impacts: this.impacts.count, marks: this.marks.count, flashes: this.flashCount }; }
+  get stats() {
+    return {
+      pulses: this.pulses.count,
+      impacts: this.impacts.count,
+      marks: this.marks.count,
+      flashes: this.flashCount,
+      nukes: this.nuclearWaves.count,
+    };
+  }
 
   setTheme(theme: ReplayTheme) {
     const p = (this.pulses.mesh.material as ShaderMaterial).uniforms;

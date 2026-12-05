@@ -131,12 +131,11 @@ function flatNormals(g: BufferGeometry) {
 const triangles = (g: BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 
 /**
- * 分位感知软膝非线性地形起伏雕刻：
- * - 真实战场图常因地图四角孤立山崖拉大 min..max（如 Central Village 边峰 268m，而 90% 交战区仅 100..145m；
- *   River / Baltiisk / Coal Mountain 交战区核心高差更仅 3..18m），线性压缩会把交战区压扁成纸片。
- * - 在核心可玩高程带（p5..p95）内采用充沛且忠于比例的线性雕刻（目标视觉高差 ~130–240m），
- *   超出 p95 的边角孤峰与低于 p5 的深槽用 C1 平滑双曲正切软膝（tanh）自然收束，既无折点又绝不刺出尖峰；
- * - 返回 shadeMin / shadeMax 供着色器将明暗高程渐变聚焦于交战区（p5..p95），显著拉开丘陵与河谷层次。
+ * 地形高程映射（默认严格 1.0× 真实游戏原比例）：
+ * - multiplier <= 1.0（默认 1.0）：恒等映射 `mapY(y) = y`、`scale = 1`，忠实还原游戏原始地势起伏，绝不鼓包变形；
+ * - multiplier > 1.0（滑块 1.0×..2.5×）：在陆地可玩核心高程带（p5..p95）内按 multiplier 柔和线性拉伸，
+ *   超出 p95 的边角孤峰与低于 p5 的深槽用 C1 平滑双曲正切软膝自然收束，兼顾纵深感与防尖峰；
+ * - 返回陆地分位 shadeMin / shadeMax（剔除海面），供着色器将明暗高程渐变聚焦于真实陆地交战区。
  */
 export function computeReliefTransform(
   samples: Float32Array,
@@ -154,7 +153,7 @@ export function computeReliefTransform(
     const base = Number.isFinite(minY) ? minY : 0;
     return { baseY: base, scale: 1, minVis: base, maxVis: base, shadeMin: base, shadeMax: base, p5: base, p95: base, mapY: (y: number) => y };
   }
-  // 采样约 4096 点估计陆地可玩核心高差（p5..p95）；沿海图剔除 class 5 海面，防止 69% 平海拉低 p95 导致陆地过度放大
+  // 采样约 4096 点估计陆地可玩核心高差（p5..p95）；沿海图剔除 class 5 海面，防止大片平海压缩陆地明暗区间
   const hasSea = !!seaMask && seaMask.length === samples.length;
   const sub: number[] = [];
   if (hasSea) {
@@ -178,10 +177,9 @@ export function computeReliefTransform(
   sub.sort((a, b) => a - b);
   const p5 = sub[Math.floor(sub.length * 0.05)] ?? minY;
   const p95 = sub[Math.floor(sub.length * 0.95)] ?? maxY;
-  const coreSpan = Math.max(1.5, p95 - p5);
 
-  const mult = Math.max(0, Math.min(2.5, multiplier));
-  if (mult <= 0.05) {
+  const mult = multiplier <= 1.001 ? 1.0 : Math.min(2.5, multiplier);
+  if (mult <= 1.001) {
     return {
       baseY: minY,
       scale: 1,
@@ -195,14 +193,10 @@ export function computeReliefTransform(
     };
   }
 
-  // 核心区视觉高差目标：平坦/河谷图给足雕刻倍率（5.5–7.5×），丘陵图给 3.5–4.1×（视觉核心 ~175–205m），立体而自然无峭壁拉扯
-  const targetCore = Math.min(205, 105 + coreSpan * 1.95);
-  const baseCoreScale = Math.max(2.5, Math.min(7.5, targetCore / Math.max(coreSpan, 2.2)));
-  const scale = Math.max(1.0, Math.min(11.0, baseCoreScale * mult));
-
+  const scale = mult;
   const visP95 = p5 + (p95 - p5) * scale;
-  const highCap = Math.max(135, 225 * Math.max(0.55, mult));
-  const lowCap = Math.max(65, 110 * Math.max(0.55, mult));
+  const highCap = Math.max(90, (maxY - p95) * 1.15 + 35 * (scale - 1));
+  const lowCap = Math.max(55, (p5 - minY) * 1.15 + 25 * (scale - 1));
 
   const mapY = (y: number) => {
     if (y > p95) {
@@ -221,7 +215,7 @@ export function computeReliefTransform(
     minVis,
     maxVis,
     shadeMin: minVis + (p5 - minVis) * 0.45,
-    shadeMax: visP95 + Math.min(45, (maxVis - visP95) * 0.28),
+    shadeMax: visP95 + Math.min(35, (maxVis - visP95) * 0.25),
     p5,
     p95,
     mapY,
@@ -321,7 +315,7 @@ export function bakeTerrainDetailTexture(
   const sunLenXZ = Math.hypot(-0.62, 0.66);
   const sdx = -0.62 / sunLenXZ;
   const sdz = 0.66 / sunLenXZ;
-  const sunSlope = 0.40 / sunLenXZ; // 略低太阳仰角（~21.8°），让微丘、河堤与街区拉出更立体的雕塑明暗
+  const sunSlope = 0.22 / sunLenXZ; // 黄金时刻低掠太阳角（~12.4°），在真实 1× 地形上仅凭光影即可雕出清晰山脊与河谷层次
   const stepDist = (cellX + cellZ) * 0.5;
   const baseTaps = [0.65, 1.2, 1.9, 2.8, 4.0, 5.6, 7.8, 10.5, 14, 18.5, 24, 31, 40];
   const shadowTaps = baseTaps.map(s => s * resRatio);
@@ -363,8 +357,8 @@ export function bakeTerrainDetailTexture(
         + hGrid[row + Math.max(0, gx - rFar)] + hGrid[row + Math.min(size - 1, gx + rFar)]
       ) * 0.25;
       const laplacian = (hMicro - hc) * 0.45 + (hNear - hc) * 0.35 + (hFar - hc) * 0.20;
-      const concavity = Math.max(-0.34, Math.min(0.92, laplacian / 14));
-      const terrainAo = Math.max(0.34, Math.min(1.0, 0.87 - concavity * 0.56));
+      const concavity = Math.max(-0.36, Math.min(0.92, laplacian / 5.5));
+      const terrainAo = Math.max(0.36, Math.min(1.0, 0.88 - concavity * 0.54));
       const buildingAo = 1.0 - Math.min(0.70, aoMask[idx] * 0.68 + bldgMask[idx] * 0.24);
       const ao = Math.max(0.20, Math.min(1.0, terrainAo * buildingAo));
 
@@ -378,11 +372,11 @@ export function bakeTerrainDetailTexture(
         const distM = s * stepDist;
         const sIdx = sz * size + sx;
         const isBuildingCast = bldgMask[sIdx] > 0.08 && bldgMask[idx] < 0.15;
-        const effSlope = isBuildingCast ? sunSlope * 0.66 : sunSlope;
+        const effSlope = isBuildingCast ? sunSlope * 1.35 : sunSlope;
         const over = occGrid[sIdx] - (hc + distM * effSlope);
         if (over > 0) {
-          const penumbra = Math.min(1, over / Math.max(isBuildingCast ? 4.2 : 7.5, distM * (isBuildingCast ? 0.085 : 0.13)));
-          const atten = isBuildingCast ? (1 - t * 0.025) : (1 - t * 0.042);
+          const penumbra = Math.min(1, over / Math.max(isBuildingCast ? 3.5 : 4.2, distM * (isBuildingCast ? 0.085 : 0.095)));
+          const atten = isBuildingCast ? (1 - t * 0.032) : (1 - t * 0.045);
           const sh = penumbra * atten;
           if (sh > maxShadow) maxShadow = sh;
         }

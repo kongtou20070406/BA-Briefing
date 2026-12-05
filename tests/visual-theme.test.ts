@@ -1,6 +1,7 @@
-import { Color, ShaderMaterial, Texture } from "three";
+import { Color, Scene, ShaderMaterial, Texture } from "three";
 import { describe, expect, it } from "vitest";
 
+import { EffectLayer, NUCLEAR_SECONDS } from "../src/replay/effects";
 import { buildingMaterial, lightUniforms, terrainMaterial, unitMaterials } from "../src/replay/materials";
 import { briefingTheme, replayThemes, satelliteTheme, thermalTheme } from "../src/replay/theme";
 
@@ -76,5 +77,23 @@ describe("回放视觉主题", () => {
     expect(building.vertexShader).toContain("vLocalY = position.y;");
     expect(building.fragmentShader).toContain("varying float vLocalY;");
     expect(building.fragmentShader).toContain("color *= mix(0.74, 1.0, smoothstep(0.0, 5.0, vLocalY));");
+  });
+
+  it("核爆视觉在空闲帧零绘制开销，仅在引爆窗口期内激活冲击波与热球", () => {
+    const scene = new Scene();
+    const fx = new EffectLayer(scene, briefingTheme, 1, 32);
+    fx.begin(1);
+    fx.end();
+    expect(fx.stats.nukes).toBe(0);
+
+    fx.begin(1);
+    fx.nuclear({ x: 6219, y: 100, z: -3158 }, 350, 0.8);
+    fx.end();
+    expect(fx.stats.nukes).toBe(1);
+
+    fx.begin(1);
+    fx.nuclear({ x: 6219, y: 100, z: -3158 }, 350, NUCLEAR_SECONDS + 0.1);
+    fx.end();
+    expect(fx.stats.nukes).toBe(0);
   });
 });

@@ -167,14 +167,20 @@ function showStatus(text: string, error = false) {
   importStatus.setAttribute("role", error ? "alert" : "status");
 }
 
-const showcaseLabel = "Central Village 展示对局";
+const legacyShowcase = previewParams.get("showcase") === "10007718"
+  || previewParams.has("audio-preview")
+  || previewParams.has("unit-labels")
+  || previewParams.has("supply-preview")
+  || previewParams.has("terrain-preview");
+const showcaseId = legacyShowcase ? "10007718" : "10039467";
+const showcaseLabel = legacyShowcase ? "Central Village 展示对局" : "Klaipeda 展示对局";
 const showcaseDownload = new AbortController();
 
 async function openShowcase() {
   const { signal } = showcaseDownload;
   showStatus(`正在载入 ${showcaseLabel}…`);
   try {
-    const response = await fetch(`${import.meta.env.BASE_URL}showcase/10007718.json`, { signal });
+    const response = await fetch(`${import.meta.env.BASE_URL}showcase/${showcaseId}.json`, { signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const scene: SceneFile = await response.json();
     if (!signal.aborted) await open(scene);
@@ -234,7 +240,7 @@ async function open(source: File | SceneFile) {
         viewer.stage.span = 240;
         viewer.stage.invalidate();
       } else {
-        viewer.seek(30 * 60 + 30);
+        viewer.seek(legacyShowcase ? 30 * 60 + 30 : 20 * 60 + 20);
         viewer.frameObjectives();
       }
     }

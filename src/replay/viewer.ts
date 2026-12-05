@@ -691,11 +691,11 @@ export class ReplayViewer {
 
     const reliefSlider = rangeOption({
       label: "地形起伏",
-      min: 0,
-      max: 2.0,
+      min: 1.0,
+      max: 2.5,
       step: 0.1,
       initial: this.reliefMultiplier,
-      format: v => (v <= 0.05 ? "真实 1×" : `${v.toFixed(1)}×`),
+      format: v => (v <= 1.01 ? "真实 1×" : `${v.toFixed(1)}×`),
       onInput: v => this.setReliefMultiplier(v),
     });
 

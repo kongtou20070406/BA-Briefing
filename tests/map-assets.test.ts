@@ -121,9 +121,12 @@ test("off-map buildings are culled outside playable bounds and relief exaggerati
     map: new DataTexture(),
     templates,
   });
-  // Airport 含大量边界外远景房区（~34%），必须全部剔除
+  // Airport 含大量边界外远景房区（~34%），必须全部剔除；默认严格保持真实 1.0× 游戏原生高程
   expect(terrain.buildings).toBeLessThan(rawTotal);
-  expect(terrain.reliefScale).toBeGreaterThan(1.4);
+  expect(terrain.reliefScale).toBe(1);
+  // 手动拉高起伏倍率（如 2.0×）时平滑放大并保持原始驻守高度与空中 liftY 一致
+  terrain.setReliefMultiplier?.(2.0);
+  expect(terrain.reliefScale).toBeCloseTo(2.0, 5);
   for (let i = 0; i < terrain.buildings; i++) {
     const f = terrain.building(i)!;
     expect(f.x).toBeGreaterThanOrEqual(info.bounds.xmin);
@@ -140,6 +143,9 @@ test("off-map buildings are culled outside playable bounds and relief exaggerati
   const rawG = terrain.rawHeight(x, z);
   const visG = terrain.height(x, z);
   expect(terrain.liftY(x, rawG + 50, z) - visG).toBeCloseTo(50, 4);
+  terrain.setReliefMultiplier?.(1.0);
+  expect(terrain.reliefScale).toBe(1);
+  expect(terrain.height(x, z)).toBeCloseTo(rawG, 4);
   terrain.dispose();
 });
 
