@@ -1,8 +1,9 @@
 // 规则驱动的战争迷雾 / 通视（LOS）估计器（已对齐本地《Broken Arrow》实时 FowOfWarConfig 与 1 wu = 2 UI m 比例）。
 // 结合地形高度网格、实体建筑屋顶、3m 林地（15 wu 树冠层 + -15/0.75 二次累积光学消耗）、单兵种三档光学/隐蔽表与开火暴露规则。
 
-import { lowerBound, sampleTrack, unitPhase, type ReplayScene, type SceneUnit } from "../replay/scene";
+import { isRadarActiveAt, lowerBound, sampleTrack, unitPhase, type ReplayScene, type SceneUnit } from "../replay/scene";
 import type { ModelKind } from "../replay/models";
+import { statusAt } from "../replay/unit-status";
 import { FOW_CONFIG, unitSpecById, worldUnitsFromMeters } from "../import/unit-specs";
 import type { TeamSide } from "./schema";
 
@@ -50,6 +51,8 @@ export interface VisibilityRules {
   forestLosBlockMeters: number;
   /** 地形通视采样步长（米） */
   losStepMeters: number;
+  /** 当回放不含 0xd1 实时雷达开关流（旧静态 JSON）时，是否假定防空雷达开启；含实时流时一律以真实开关状态为准。 */
+  assumeRadarWhenMissing?: boolean;
 }
 
 export const DEFAULT_VISIBILITY_RULES: VisibilityRules = {
@@ -60,6 +63,7 @@ export const DEFAULT_VISIBILITY_RULES: VisibilityRules = {
   buildingStealthBonus: FOW_CONFIG.building.cover,
   forestLosBlockMeters: 78,
   losStepMeters: 22,
+  assumeRadarWhenMissing: true,
 };
 
 /** 按模型类别给出的默认三档光学先验（单位：世界坐标 wu = UI 显示米 / 2，无单兵种记录时兜底）。 */
@@ -140,6 +144,21 @@ export interface UnitVisibility {
   inForest: boolean;
   inBuilding: boolean;
   firedRecently: boolean;
+}
+
+function opticsDamageScale(u: SceneUnit, t: number): number {
+  if (!u.status?.components.length) return 1;
+  // components = [time, Targeting, Loading, Optics, Mobility]
+  const lvl = statusAt(u.status, u.foot, t).components?.[3] ?? 0;
+  return lvl === 2 ? 0.45 : lvl === 1 ? 0.7 : 1;
+}
+
+function isHeliUnit(u: SceneUnit): boolean {
+  return u.kind === "helicopter"
+    || u.model === "helicopter"
+    || u.model === "attackHeli"
+    || u.model === "heavyTransportHeli"
+    || u.model === "rotorDrone";
 }
 
 function opticsOf(u: SceneUnit, catalog?: VisibilityCatalog): UnitOpticsSpec {
@@ -262,6 +281,9 @@ export function estimateTeamVisibility(
     x: number; y: number; z: number;
     agl: number;
     optics: UnitOpticsSpec;
+    opticsScale: number;
+    radarActive: boolean;
+    isHighAltPlane: boolean;
     forest: number;
     inBuilding: boolean;
   }
@@ -269,6 +291,8 @@ export function estimateTeamVisibility(
   const observers: LiveUnit[] = [];
   const enemies: LiveUnit[] = [];
   const p = { x: 0, y: 0, z: 0 };
+  const highAltBorder = FOW_CONFIG.planeLowAltWu + 0.4 * (FOW_CONFIG.planeHighAltWu - FOW_CONFIG.planeLowAltWu);
+  const assumeRadar = rules.assumeRadarWhenMissing ?? true;
 
   for (const u of scene.units) {
     const team = teamOfPlayer.get(u.player);
@@ -287,13 +311,18 @@ export function estimateTeamVisibility(
         : ground + (u.foot ? (inBuilding ? 7 : 1.8) : 2.6);
     const agl = Math.max(0, y - ground);
     const forest = !u.air && terrain.forestAt ? terrain.forestAt(p.x, p.z) : 0;
-    const live: LiveUnit = { unit: u, x: p.x, y, z: p.z, agl, optics: opticsOf(u, catalog), forest, inBuilding };
+    const optics = opticsOf(u, catalog);
+    const hasRadarHw = ((optics.radarLowAlt ?? 0) > 0 || (optics.radarHighAlt ?? 0) > 0) || (u.radar?.length ?? 0) > 0;
+    const radarActive = isRadarActiveAt(u, hasRadarHw, t, scene.hasRadarTelemetry, assumeRadar);
+    const isHighAltPlane = u.air && !isHeliUnit(u) && agl >= highAltBorder;
+    const live: LiveUnit = {
+      unit: u, x: p.x, y, z: p.z, agl, optics, opticsScale: opticsDamageScale(u, t), radarActive, isHighAltPlane, forest, inBuilding,
+    };
     if (team === observerTeam) observers.push(live);
     else enemies.push(live);
   }
 
   const result = new Map<number, UnitVisibility>();
-  const highAltBorder = FOW_CONFIG.planeLowAltWu + 0.4 * (FOW_CONFIG.planeHighAltWu - FOW_CONFIG.planeLowAltWu);
   for (const target of enemies) {
     const firedRecently = recentlyFired.has(target.unit.id);
     const inForest = target.forest > 0.35;
@@ -310,24 +339,25 @@ export function estimateTeamVisibility(
     let bestDist = Infinity;
     let bestRange = 0;
 
-    // 精确复现 AltitudeSystem：直升机恒定属 LowAlt，固定翼高于滞回阈值属 HighAlt
-    const isTargetHighAlt = target.unit.air
-      && target.unit.kind !== "helicopter"
-      && target.unit.model !== "helicopter"
-      && target.unit.model !== "attackHeli"
-      && target.unit.model !== "heavyTransportHeli"
-      && target.unit.model !== "rotorDrone"
-      && target.agl >= highAltBorder;
+    // 精确复现 FogOfWarUnit_main.cs L755–774 与 AltitudeSystem：
+    // - 直升机目标恒用 LowAlt；固定翼目标若自身高飞或观察者为高空战机则用 HighAlt；
+    // - 防空雷达关闭时仅用被动光学（radarLowAlt / radarHighAlt 不生效）；开启时仅加成低/高空光学，对地光学不变。
+    const targetIsHeli = isHeliUnit(target.unit);
+    const isTargetHighAlt = target.unit.air && !targetIsHeli && target.agl >= highAltBorder;
 
     for (const obs of observers) {
       let baseOptics: number;
       if (!target.unit.air) {
         baseOptics = obs.optics.ground;
-      } else if (isTargetHighAlt) {
-        baseOptics = Math.max(obs.optics.highAlt ?? obs.optics.air, obs.optics.radarHighAlt ?? 0);
+      } else if (!targetIsHeli && (isTargetHighAlt || obs.isHighAltPlane)) {
+        const passive = obs.optics.highAlt ?? obs.optics.air;
+        baseOptics = obs.radarActive ? Math.max(passive, obs.optics.radarHighAlt ?? 0) : passive;
       } else {
-        baseOptics = Math.max(obs.optics.lowAlt ?? obs.optics.air, obs.optics.radarLowAlt ?? 0);
+        const passive = obs.optics.lowAlt ?? obs.optics.air;
+        baseOptics = obs.radarActive ? Math.max(passive, obs.optics.radarLowAlt ?? 0) : passive;
       }
+      baseOptics *= obs.opticsScale;
+      if (baseOptics <= 0) continue;
       const effectiveRange = baseOptics / Math.max(0.32, stealth);
       const dist = Math.hypot(target.x - obs.x, target.z - obs.z);
       if (dist > effectiveRange || dist >= bestDist) continue;

@@ -7,7 +7,7 @@ import { describe, expect, test } from "vitest";
 import { readArchive } from "../src/import/archive";
 import { unitClass } from "../src/import/scene";
 import { Reader, sizedPacket } from "../src/import/wire";
-import { archive, MATCH } from "./fixture";
+import { archive, MATCH, stream } from "./fixture";
 import { statusAt } from "../src/replay/unit-status";
 import { supplyLabelAt } from "../src/replay/scene";
 
@@ -112,6 +112,62 @@ describe("readArchive", () => {
   test("the scene survives a JSON round trip unchanged", () => {
     const s = scene();
     expect(JSON.parse(JSON.stringify(s))).toEqual(s);
+  });
+
+  test("decodes 0xd1 0x00 RadarSwitchCommand (cmd=22) including 0xff extended props", () => {
+    const varint = (v: number) => {
+      const out: number[] = [];
+      do { let b = v & 0x7f; v >>>= 7; if (v) b |= 0x80; out.push(b); } while (v);
+      return out;
+    };
+    const signed = (v: number) => varint(v >= 0 ? v * 2 : -v * 2 - 1);
+    const envelope = (ms: number, payload: number[]) => {
+      const body = [0x10, ...varint(ms), 0x1a, ...varint(payload.length), ...payload];
+      return [0x0a, ...varint(body.length), ...body];
+    };
+    const radarSync = (netId: number, flagsByte: number) => {
+      // prop 1: 0xff 0x00 0xff + 4B dummy blob; prop 2: 0x0a (UnitCommand) -> field 1 = 22 (0x16), field 2 = 5B [flags,0,0,0,0]
+      const cmdBlob = [0x08, 22, 0x12, 5, flagsByte, 0, 0, 0, 0];
+      const inner = [
+        ...varint(1), // entityCount = 1
+        ...signed(netId),
+        ...varint(2), // propCount = 2
+        0xff, 0x00, 0xff, 4, 1, 2, 3, 4, // extended 0xff prop
+        0x0a, ...varint(cmdBlob.length), ...cmdBlob, // RadarSwitchCommand
+      ];
+      return [0xd1, 0x00, inner.length & 0xff, (inner.length >> 8) & 0xff, ...inner];
+    };
+
+    const baseStream = stream();
+    // 单位 20 在 30.5s 开雷达 (0x03 static ON)，在 45.5s 关雷达 (0x02 static OFF)，在 60.5s 再开 (0x01 mobile ON)
+    const extra = Uint8Array.from([
+      ...envelope(32000, radarSync(20, 0x03)),
+      ...envelope(47000, radarSync(20, 0x02)),
+      ...envelope(62000, radarSync(20, 0x01)),
+    ]);
+    const merged = new Uint8Array(baseStream.length + extra.length);
+    merged.set(baseStream, 0);
+    merged.set(extra, baseStream.length);
+
+    const json = (v: unknown) => strToU8(JSON.stringify(v));
+    const zip = zipSync({
+      "manifest.json": json({ formatVersion: 1, replayModelPath: "model.json", metadataPath: "meta.json", playersPath: "players.json", streamPath: "stream.bin" }),
+      "model.json": json({
+        Id: MATCH, ClientVersion: "test-1", Duration: 120, WinnerTeam: 1,
+        Details: {
+          FightStatistic: { StartTime: 1000, TotalObjectiveZonesCount: 5, Data: { 11: { UnitData: { 20: { SpawnTime: 1010, Cost: 0 }, 21: { SpawnTime: 1010, Cost: 45 } } }, 12: { UnitData: { 30: { SpawnTime: 1012 } } } } },
+          UnitInfos: [{ UnitId: 3, Options: [471] }, { UnitId: 60 }, { UnitId: 9 }],
+          Units: { 20: { ClientId: 11, InfoIndex: 0 }, 21: { ClientId: 11, InfoIndex: 1 }, 30: { ClientId: 12, InfoIndex: 2 } },
+          UnitDeaths: [],
+        },
+      }),
+      "meta.json": json({ mapSceneName: "Testland", mapName: "Testland", matchDurationSeconds: 118 }),
+      "players.json": json({ players: [{ id: 11, name: "Ash", teamSide: "Alpha" }, { id: 12, name: "Birch", teamSide: "Bravo" }] }),
+      "stream.bin": merged,
+    });
+    const decoded = readArchive(zip);
+    expect(decoded.hasRadarTelemetry).toBe(true);
+    expect(decoded.units[0].radar).toEqual([30.5, 1, 45.5, 0, 60.5, 1]);
   });
 });
 

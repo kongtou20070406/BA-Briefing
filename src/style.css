@@ -234,6 +234,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(310px, 26vw, 3
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 0; }
 dt { color: var(--muted); }
 dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#unit-specs { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.4; }
 .controls p { color: var(--soft); font-size: 12px; line-height: 1.7; margin-bottom: 8px; }
 .trail-button { background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 7px 12px; }
 .trail-button:hover { border-color: var(--accent); }

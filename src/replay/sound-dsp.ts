@@ -112,10 +112,10 @@ export const CUE_PROFILES: Record<Cue, CueAcousticProfile> = {
   hit: { reverbWeight: 0.34, sampleTrim: 0.84, pitchSpread: 0.07, lowShelfBoost: 1.0 },
   ground: { reverbWeight: 0.66, sampleTrim: 0.92, pitchSpread: 0.05, lowShelfBoost: 2.8 },
   airburst: { reverbWeight: 0.68, sampleTrim: 0.88, pitchSpread: 0.06, lowShelfBoost: 1.0 },
-  destroy: { reverbWeight: 0.74, sampleTrim: 0.96, pitchSpread: 0.045, lowShelfBoost: 3.2 },
+  destroy: { reverbWeight: 0.68, sampleTrim: 0.96, pitchSpread: 0.045, lowShelfBoost: 2.8 },
   bomb: { reverbWeight: 0.84, sampleTrim: 1.0, pitchSpread: 0.04, lowShelfBoost: 4.0 },
   nuclear: { reverbWeight: 0.92, sampleTrim: 1.05, pitchSpread: 0.015, lowShelfBoost: 5.0 },
-  tracks: { reverbWeight: 0.16, sampleTrim: 0.64, pitchSpread: 0, lowShelfBoost: 1.5 },
+  tracks: { reverbWeight: 0.16, sampleTrim: 0.68, pitchSpread: 0, lowShelfBoost: 1.5 },
   rotor: { reverbWeight: 0.26, sampleTrim: 0.72, pitchSpread: 0, lowShelfBoost: 1.2 },
 };
 

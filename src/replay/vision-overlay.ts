@@ -30,6 +30,7 @@ import {
 } from "three";
 
 import {
+  DEFAULT_VISIBILITY_RULES,
   estimateTeamVisibility,
   forestOpticalIntegral,
   type UnitVisibility,
@@ -38,9 +39,10 @@ import {
 } from "../analysis/visibility";
 import { FOW_CONFIG, unitSpecById, worldUnitsFromMeters } from "../import/unit-specs";
 import { TerrainClass } from "./cover";
-import { sampleTrack, unitPhase, type ReplayScene, type SceneUnit } from "./scene";
+import { isRadarActiveAt, sampleTrack, unitPhase, type ReplayScene, type SceneUnit } from "./scene";
 import type { Bounds, BuildingFootprint, ReplayTerrain } from "./terrain";
 import type { ReplayTheme } from "./theme";
+import { statusAt } from "./unit-status";
 
 export type VisionMode = "off" | "alpha" | "bravo" | "both";
 
@@ -82,6 +84,14 @@ export interface VisionSpottingSummary {
   firingExposed: number;
   hidden: number;
   totalEnemies: number;
+}
+
+export interface RadarOverlaySummary {
+  alphaOn: number;
+  bravoOn: number;
+  alphaOff: number;
+  bravoOff: number;
+  liveTelemetry: boolean;
 }
 
 /** 兜底对地光学（世界单位 wu = UI 显示米 / 2，当 unitId 不在 unit-specs 表中时回退）。 */
@@ -771,6 +781,7 @@ export class VisionOverlay {
   readonly root = new Group();
   private mode: VisionMode = "off";
   private showRadar = true;
+  private assumeRadarWhenMissing = true;
   private showSpotIndicators = true;
   private spec: VisionGridSpec | null = null;
   private mesh: Mesh | null = null;
@@ -797,6 +808,7 @@ export class VisionOverlay {
   private spottingMap = new Map<number, UnitVisibility>();
   private hiddenIds = new Set<number>();
   private summaryCache: VisionSpottingSummary = { spotted: 0, firingExposed: 0, hidden: 0, totalEnemies: 0 };
+  private radarSummaryCache: RadarOverlaySummary = { alphaOn: 0, bravoOn: 0, alphaOff: 0, bravoOff: 0, liveTelemetry: false };
   private catalog?: VisibilityCatalog;
   private posA = { x: 0, y: 0, z: 0 };
   private posB = { x: 0, y: 0, z: 0 };
@@ -864,11 +876,13 @@ export class VisionOverlay {
 
   get currentMode(): VisionMode { return this.mode; }
   get radarVisible(): boolean { return this.showRadar; }
+  get assumeRadarOnLegacy(): boolean { return this.assumeRadarWhenMissing; }
   get spotIndicatorsVisible(): boolean { return this.showSpotIndicators; }
   get trackedCameraPlayer(): number | null { return this.camPlayerId; }
   get hiddenUnits(): ReadonlySet<number> { return this.hiddenIds; }
   get spotting(): ReadonlyMap<number, UnitVisibility> { return this.spottingMap; }
   get summary(): Readonly<VisionSpottingSummary> { return this.summaryCache; }
+  get radarSummary(): Readonly<RadarOverlaySummary> { return this.radarSummaryCache; }
 
   setCatalog(catalog?: VisibilityCatalog) {
     this.catalog = catalog;
@@ -878,6 +892,12 @@ export class VisionOverlay {
   setShowRadar(on: boolean) {
     this.showRadar = on;
     if (this.material) this.material.uniforms.uShowRadar.value = on ? 1 : 0;
+  }
+
+  setAssumeRadarWhenMissing(on: boolean) {
+    if (this.assumeRadarWhenMissing === on) return;
+    this.assumeRadarWhenMissing = on;
+    this.lastTime = -Infinity;
   }
 
   setShowSpotIndicators(on: boolean) {
@@ -1007,21 +1027,42 @@ export class VisionOverlay {
     if (this.mode === "off" || !this.spec || !this.texture || !this.radarTexture) return;
     const selectionChanged = selectedId !== this.lastSelected;
     const hoverChanged = hoveredId !== this.lastHovered;
-    const timeChanged = Math.abs(time - this.lastTime) >= 0.45;
+    let radarCrossed = false;
+    if (scene.hasRadarTelemetry && Number.isFinite(this.lastTime) && time !== this.lastTime) {
+      const tLo = Math.min(this.lastTime, time);
+      const tHi = Math.max(this.lastTime, time);
+      for (const u of scene.units) {
+        if (!u.radar?.length) continue;
+        for (let i = 0; i < u.radar.length; i += 2) {
+          if (u.radar[i] > tLo && u.radar[i] <= tHi) { radarCrossed = true; break; }
+        }
+        if (radarCrossed) break;
+      }
+    }
+    const timeChanged = Math.abs(time - this.lastTime) >= 0.45 || radarCrossed;
 
     if (timeChanged || selectionChanged) {
       this.lastTime = time;
       this.lastSelected = selectedId;
       const active: VisionUnitInput[] = [];
+      let alphaOn = 0, bravoOn = 0, alphaOff = 0, bravoOff = 0;
       for (const u of scene.units) {
         const team = this.teamOfPlayer.get(u.player);
         if (!team) continue;
+        if (unitPhase(u, time).phase !== "alive") continue;
+        const specs = unitVisionSpecs(u);
+        const hasRadarHw = specs.radarRange > 0 || (u.radar?.length ?? 0) > 0;
+        const radarOn = hasRadarHw && isRadarActiveAt(u, hasRadarHw, time, scene.hasRadarTelemetry, this.assumeRadarWhenMissing);
+        if (hasRadarHw) {
+          if (team === "alpha") { if (radarOn) alphaOn++; else alphaOff++; }
+          else { if (radarOn) bravoOn++; else bravoOff++; }
+        }
         const belongsToMode = this.mode === "both" || team === this.mode;
         if (!belongsToMode && u.id !== selectedId) continue;
-        if (unitPhase(u, time).phase !== "alive") continue;
         if (!sampleTrack(u.track, time, this.posA)) continue;
         const ground = terrain.rawHeight(this.posA.x, this.posA.z);
-        const specs = unitVisionSpecs(u);
+        const optDmg = u.status?.components.length ? (statusAt(u.status, u.foot, time).components?.[3] ?? 0) : 0;
+        const optScale = optDmg === 2 ? 0.45 : optDmg === 1 ? 0.7 : 1;
         const bId = u.foot ? terrain.buildingAt(this.posA.x, this.posA.y, this.posA.z) : -1;
         const bFoot = bId >= 0 ? terrain.building(bId) : undefined;
         // 空中单位保留真实离地高度（低飞直升机 ~15–22 wu、高飞 ~40–58 wu），精准体现不同高度视野差异；
@@ -1031,21 +1072,24 @@ export class VisionOverlay {
           : bFoot
             ? Math.max(ground + 5, (bFoot.rawTop ?? bFoot.top) + 1.5)
             : ground + (u.foot ? 1.8 : 2.6);
+        const liveRadarR = radarOn ? (specs.radarRange || worldUnitsFromMeters(4000)) : 0;
+        const liveSelRadarR = radarOn ? (specs.selectedRadarRange || liveRadarR) : 0;
         active.push({
           id: u.id,
           team,
           x: this.posA.x,
           y: eyeY,
           z: this.posA.z,
-          groundOptics: specs.groundOptics,
-          radarRange: specs.radarRange,
-          selectedRadarRange: specs.selectedRadarRange,
+          groundOptics: specs.groundOptics * optScale,
+          radarRange: liveRadarR,
+          selectedRadarRange: liveSelRadarR,
           air: u.air,
           fixedWingNonRecon: specs.fixedWingNonRecon,
           selected: u.id === selectedId,
           selectedOnly: !belongsToMode,
         });
       }
+      this.radarSummaryCache = { alphaOn, bravoOn, alphaOff, bravoOff, liveTelemetry: scene.hasRadarTelemetry };
       computeVisionGrid(this.spec, active, this.pixels, this.scratch, this.radarPixels, this.radarScratch);
       this.texture.needsUpdate = true;
       this.radarTexture.needsUpdate = true;
@@ -1066,7 +1110,14 @@ export class VisionOverlay {
             return f ? (f.rawTop ?? f.top) : null;
           },
         };
-        const vis = estimateTeamVisibility(scene, vTerrain, this.mode, time, this.catalog);
+        const vis = estimateTeamVisibility(
+          scene,
+          vTerrain,
+          this.mode,
+          time,
+          this.catalog,
+          { ...DEFAULT_VISIBILITY_RULES, assumeRadarWhenMissing: this.assumeRadarWhenMissing },
+        );
         for (const [uid, info] of vis) {
           this.spottingMap.set(uid, info);
           if (info.state === "hidden") {

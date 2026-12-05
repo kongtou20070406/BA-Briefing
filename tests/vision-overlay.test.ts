@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { detectVisionAnomalies, forestOpticalIntegral, hasLineOfSight } from "../src/analysis/visibility";
+import { detectVisionAnomalies, estimateTeamVisibility, forestOpticalIntegral, hasLineOfSight } from "../src/analysis/visibility";
 import { extractUnitStealthMap } from "../src/integrations/batrace";
 import { FOW_CONFIG, searchUnitSpecs, unitSpecById, worldUnitsFromMeters } from "../src/import/unit-specs";
 import {
@@ -9,7 +9,8 @@ import {
   sampleOccluderHeight,
   type VisionGridSpec,
 } from "../src/replay/vision-overlay";
-import { prepareScene, type SceneFile } from "../src/replay/scene";
+import { isRadarActiveAt, prepareScene, type SceneFile } from "../src/replay/scene";
+import { computeReliefTransform } from "../src/replay/terrain";
 
 function makeGrid(size: number, ridge = false): VisionGridSpec {
   const heights = new Float32Array(size * size);
@@ -202,20 +203,129 @@ describe("3D 真实点亮视野（建筑/林地/地形 256×256 逐格射线）�
     expect(radOut[overlapIdx + 1]).toBeGreaterThan(150);
   });
 
-  it("内置全兵种游戏参数表提供精确三档光学、隐蔽、防空雷达与 1 wu = 2 UI m 换算", () => {
+  it("内置全兵种游戏参数表提供精确 1.3.0 三档光学、隐蔽、防空雷达与 1 wu = 2 UI m 换算", () => {
     expect(FOW_CONFIG.worldToDisplayScale).toBe(2);
     expect(FOW_CONFIG.forest.heightWu).toBe(15);
     const termit = unitSpecById(632);
     expect(termit?.name).toBe("MDP-01 Termit");
     expect(termit?.stealth).toBe(2.5);
-    expect(worldUnitsFromMeters(termit!.opticsGround)).toBe(1100);
+    expect(worldUnitsFromMeters(termit!.opticsGround)).toBe(1000);
 
     const patriot = unitSpecById(163);
     expect(patriot?.isAirDefenseRadar).toBe(true);
-    expect(patriot?.radarHighAlt).toBeGreaterThanOrEqual(7000);
+    expect(patriot?.opticsGround).toBe(1000);
+    expect(patriot?.opticsHighAlt).toBe(4000);
+    expect(patriot?.radarHighAlt).toBe(8000);
+
+    // 真实无雷达载具（BMPT Terminator / Derivatsiya / AH-64D Longbow）绝不误标防空雷达；M6 Linebacker 保留可选雷达支持
+    expect(unitSpecById(240)?.isAirDefenseRadar).toBe(false);
+    expect(unitSpecById(211)?.isAirDefenseRadar).toBe(false);
+    expect(unitSpecById(8)?.isAirDefenseRadar).toBe(false);
+    expect(unitSpecById(27)?.isAirDefenseRadar).toBe(true);
 
     const snipers = searchUnitSpecs("Sniper", 5);
     expect(snipers.length).toBeGreaterThan(0);
     expect(snipers[0].stealth).toBeGreaterThanOrEqual(2.5);
+  });
+
+  it("防空雷达开关实时控制对空视野：关机仅被动光学、开机倍增高/低空视距、对地光学始终不变", () => {
+    const file: SceneFile = {
+      format: 1,
+      match: 8888,
+      client: "1.3.0.1",
+      map: "RadarTest",
+      mapName: "雷达开关测试",
+      duration: 200,
+      winner: null,
+      players: [
+        { id: 1, name: "AA", team: "alpha" },
+        { id: 2, name: "Air", team: "bravo" },
+      ],
+      units: [
+        // S-400 (uid=227): Ground=1000m (500wu), Low=4000m (2000wu), High OFF=4000m (2000wu) -> ON=8000m (4000wu)
+        {
+          id: 100, player: 1, unit: 227, kind: "airDefense", name: "S-400 Triumph", cost: 300,
+          born: 0, end: 200, death: null, track: [0, 0, 0, 0, 200, 0, 0, 0],
+          radar: [50, 1, 110, 0],
+        },
+        // Pantsir S1 (uid=12): Ground=1200m (600wu), Low OFF=3200m (1600wu) -> ON=4000m (2000wu)
+        {
+          id: 101, player: 1, unit: 12, kind: "airDefense", name: "Pantsir S1", cost: 170,
+          born: 0, end: 200, death: null, track: [0, 0, 0, 2000, 200, 0, 0, 2000],
+          radar: [60, 1, 120, 0],
+        },
+        // 高空战机（AGL=400 wu），距 S-400 3200 wu（6400 UI m）：雷达关时超出 4000m 不可见，雷达开时落在 8000m 内可见
+        {
+          id: 200, player: 2, unit: 169, kind: "jet", type: 16, name: "Su-35S", cost: 155,
+          born: 0, end: 200, death: null, track: [0, 3200, 400, 0, 200, 3200, 400, 0],
+        },
+        // 低空直升机（AGL=40 wu），距 Pantsir 1850 wu（3700 UI m，远于 S-400 2650 wu）：Pantsir 雷达关时超出 3200m 不可见，开机后 4000m 内可见
+        {
+          id: 201, player: 2, unit: 17, kind: "helicopter", type: 8, name: "CH-47", cost: 110,
+          born: 0, end: 200, death: null, track: [0, 1850, 40, 2000, 200, 1850, 40, 2000],
+        },
+        // 地面坦克，距 S-400 750 wu（1500 UI m，远于 Pantsir 2100 wu）：无论雷达开关均超出 S-400 1000m 对地光学，不可见
+        {
+          id: 202, player: 2, unit: 9, kind: "tank", type: 4, name: "T-72B", cost: 130,
+          born: 0, end: 200, death: null, track: [0, 750, 0, 0, 200, 750, 0, 0],
+        },
+      ],
+      missiles: [],
+      shots: [],
+      ammo: {},
+      deaths: [],
+      control: [],
+      hasRadarTelemetry: true,
+    };
+
+    const scene = prepareScene(file);
+    const flat = { height: () => 0, forestAt: () => 0 };
+    const s400 = scene.byId.get(100)!;
+    const pantsir = scene.byId.get(101)!;
+
+    // 出生默认关闭（RadarAbilityComponent isActive=false）
+    expect(isRadarActiveAt(s400, true, 20, true)).toBe(false);
+    expect(isRadarActiveAt(s400, true, 75, true)).toBe(true);
+    expect(isRadarActiveAt(s400, true, 130, true)).toBe(false);
+    expect(isRadarActiveAt(pantsir, true, 40, true)).toBe(false);
+    expect(isRadarActiveAt(pantsir, true, 80, true)).toBe(true);
+
+    // t=20：双方防空雷达均关 -> 高空战机、低空直升机、地面坦克均不可见
+    const visOff = estimateTeamVisibility(scene, flat, "alpha", 20);
+    expect(visOff.get(200)?.state).toBe("hidden");
+    expect(visOff.get(201)?.state).toBe("hidden");
+    expect(visOff.get(202)?.state).toBe("hidden");
+
+    // t=80：S-400 与 Pantsir 雷达均开 -> 高空战机被 S-400 点亮、直升机被 Pantsir 点亮、地面坦克仍不可见（雷达不增对地光学）
+    const visOn = estimateTeamVisibility(scene, flat, "alpha", 80);
+    expect(visOn.get(200)?.state).toBe("spotted");
+    expect(visOn.get(200)?.spotterId).toBe(100);
+    expect(visOn.get(201)?.state).toBe("spotted");
+    expect(visOn.get(201)?.spotterId).toBe(101);
+    expect(visOn.get(202)?.state).toBe("hidden");
+
+    // t=140：雷达再次关闭 -> 高空战机与低空直升机重新脱锁隐藏
+    const visOffAgain = estimateTeamVisibility(scene, flat, "alpha", 140);
+    expect(visOffAgain.get(200)?.state).toBe("hidden");
+    expect(visOffAgain.get(201)?.state).toBe("hidden");
+  });
+
+  it("软膝非线性地形起伏增强充分拉大交战区高差并平滑约束边角孤峰", () => {
+    // 构造 90% 交战区高差 18m（100..118m）+ 5% 边角孤峰至 180m 的典型战场地貌
+    const samples = new Float32Array(2000);
+    for (let i = 0; i < 1900; i++) samples[i] = 100 + (i / 1900) * 18;
+    for (let i = 1900; i < 2000; i++) samples[i] = 118 + ((i - 1900) / 100) * 62;
+    const t = computeReliefTransform(samples, 1.0);
+    expect(t.scale).toBeGreaterThan(5.0);
+    const coreVis = t.mapY(118) - t.mapY(100);
+    expect(coreVis).toBeGreaterThan(120);
+    // 单调递增且边角峰平滑压缩不爆表
+    expect(t.mapY(180)).toBeGreaterThan(t.mapY(140));
+    expect(t.mapY(140)).toBeGreaterThan(t.mapY(118));
+    expect(t.mapY(180) - t.mapY(100)).toBeLessThan(460);
+    // 真实 1× 模式下退化为恒等映射
+    const flat = computeReliefTransform(samples, 0);
+    expect(flat.scale).toBe(1);
+    expect(flat.mapY(140)).toBe(140);
   });
 });

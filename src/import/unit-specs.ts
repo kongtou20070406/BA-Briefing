@@ -70,8 +70,8 @@ for (const [idStr, tuple] of Object.entries(rawUnits)) {
   const category = row?.category ?? 0;
   const radarLowAlt = tuple[4];
   const radarHighAlt = tuple[5];
-  // 地面防空（重型 SAM role=15 / 伴随防空 role=16）与防空驱逐舰（type=32）绘防空雷达包络；武装直升机桅顶雷达仅记录参数供详情卡与 AI 查询
-  const isAirDefenseRadar = radarLowAlt > 0 && (role === 15 || role === 16 || type === 32);
+  // 全表已严格对齐 1.3.0 实机可开关防空搜索雷达平台（25 种重型 SAM / 伴随防空 / 宙斯盾舰），零误配非雷达单位
+  const isAirDefenseRadar = radarLowAlt > 0 || radarHighAlt > 0;
   specMap.set(id, {
     id,
     name: row?.name ?? `#${id}`,

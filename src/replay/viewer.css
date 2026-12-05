@@ -159,6 +159,7 @@
   transition: opacity 0.16s ease;
 }
 .rv-opt-sub.is-disabled { opacity: 0.36; pointer-events: none; }
+.rv [hidden], .rv-options [hidden] { display: none !important; }
 .rv-options .rv-option-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rv-switch-row {
   display: flex;

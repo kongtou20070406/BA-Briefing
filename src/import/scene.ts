@@ -200,7 +200,40 @@ interface Entity {
   options?: number[];
   missile?: { ammo: number | null; source: number | null; target: number | null };
   stock?: SupplyStock;
+  /** 防空雷达开关历史（回放毫秒与 0/1 状态；单位出生默认 0=关闭，由 0xd1 0x00 propId=0x0a cmd=22 解码）。 */
+  radar?: [number, 0 | 1][];
   awaitingLanding?: boolean;
+}
+
+/**
+ * 解析 0xd1 0x00（NetworkUnitValuesSync）同步包中的防空雷达开关命令：
+ * - 包体为 entityCount × (netId: signed, propCount: varint, propCount × (propId: u8 [+ 2B when 0xff], blob: varint-len))
+ * - propId === 0x0a（UnitCommand）内字段 1 === 22（0x16, RadarSwitchCommand），字段 2 首字节 bit 0 表示雷达开启（1）/ 关闭（0）
+ *   （0x01 移动防空开 / 0x03 固定部署 SAM 开 / 0x00 或 0x02 关；单位出生默认关闭）。
+ */
+function readUnitSyncFrame(payload: Uint8Array, ms: number, entities: Map<number, Entity>) {
+  const packet = sizedPacket(payload, 2);
+  const entityCount = packet.varint();
+  for (let i = 0; i < entityCount; i++) {
+    const net = packet.signed();
+    const propCount = packet.varint();
+    const entity = entities.get(net);
+    for (let j = 0; j < propCount; j++) {
+      const propId = packet.byte();
+      if (propId === 0xff) packet.take(2); // 扩展同步属性头（实测为 0x00 0xff）
+      const blob = packet.blob();
+      if (propId !== 0x0a || !entity || blob.length < 2) continue;
+      const cmd = Fields.parse(blob);
+      if (cmd.int(1) !== 22) continue;
+      const data = cmd.bytes(2);
+      if (!data || data.length < 1) continue;
+      const active: 0 | 1 = (data[0] & 1) !== 0 ? 1 : 0;
+      const list = (entity.radar ??= []);
+      const last = list[list.length - 1];
+      if (last && last[0] === ms) last[1] = active;
+      else if (!last || last[1] !== active) list.push([ms, active]);
+    }
+  }
 }
 
 /** 与 Rust 的 f64::round 相同：.5 远离零取整。 */
@@ -223,6 +256,7 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
   const destroyedBuildings = new Map<number, number>();
   const supplyBlasts: { ms: number; position: Xyz; airborne: boolean }[] = [];
   const captures: { ms: number; zone: number; side: number | null; player: number; taken: boolean }[] = [];
+  let hasRadarTelemetry = false;
 
   for (const [field, message] of Fields.parse(stream).entries()) {
     if (field !== 1 || !(message instanceof Uint8Array)) continue;
@@ -273,6 +307,13 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
       }
       // 同一编号再次出生时替换原记录，但保持原来的先后顺序（Map 的 set 不改变已有键的位置）
       entities.set(net, entity);
+    } else if (a === 0xd1 && b === 0x00) {
+      hasRadarTelemetry = true;
+      try {
+        readUnitSyncFrame(payload, ms, entities);
+      } catch {
+        // 兼容未知未来版本的扩展同步属性，不中断回放导入
+      }
     } else if (a === 0xdd && b === 0x00) {
       readStatusFrame(payload, ms, id => entities.get(id));
     } else if (a === 2 && b === 5) {
@@ -370,6 +411,7 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
       const row = unitTable.get(e.unit);
       const variant = unitAppearance(e.unit, e.options ?? []);
       const status = e.status && alignStatus(e.status, seconds);
+      const radar = e.radar?.length ? e.radar.flatMap(([ms, active]) => [r2(seconds(ms)), active]) : undefined;
       units.push({
         id: e.id, player: e.player, unit: e.unit,
         kind: unitClass(row?.category ?? null, row?.role ?? null),
@@ -381,6 +423,7 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
         born, end, death: deathOf.get(e.id) ?? null, track: [], carried: [],
         ...(status && { status }),
         ...(e.options?.length ? { options: e.options } : {}),
+        ...(radar ? { radar } : {}),
         samples, slots: row?.slots ?? 0,
       });
     } else if (e.stock && !e.awaitingLanding) {
@@ -476,6 +519,7 @@ export function buildScene(model: ReplayModel, metadata: ReplayMetadata, roster:
     zoneCount: stats.TotalObjectiveZonesCount ?? null,
     ...(report ? { report } : {}),
     ...(cameraTracks.length ? { cameras: cameraTracks } : {}),
+    ...(hasRadarTelemetry ? { hasRadarTelemetry: true } : {}),
   };
 }
 

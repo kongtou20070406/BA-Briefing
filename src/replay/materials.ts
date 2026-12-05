@@ -356,6 +356,7 @@ uniform vec3 uGrid;
 uniform float uGridSpacing;
 uniform vec3 uContour;
 uniform float uContourInterval;
+uniform float uContourScale;
 uniform vec4 uBounds;
 uniform vec2 uElevationSpan;
 uniform sampler2D uCover;
@@ -398,8 +399,21 @@ void main() {
   #ifdef ROAD_SURFACE
   if (uHasCover < 0.5) color = mix(color, uRoad, 0.75);
   #endif
+  float waterMask = 0.0;
+  vec2 microGrad = vec2(0.0);
   if (uHasCover > 0.5) {
-    vec4 cover = texture2D(uCover, coverUv(vWorld.xz));
+    vec2 covUv = coverUv(vWorld.xz);
+    vec4 cover = texture2D(uCover, covUv);
+    waterMask = cover.b;
+    // 3m 分辨率地表分类图微地形雕刻：河岸/海岸陡坎、道路路基与建成区台地微法线（零额外顶点开销，无分支派生伪影）
+    float covFade = 1.0 - smoothstep(0.0025, 0.012, max(fwidth(covUv.x), fwidth(covUv.y)));
+    vec4 covX = texture2D(uCover, coverUv(vWorld.xz + vec2(6.0, 0.0)));
+    vec4 covZ = texture2D(uCover, coverUv(vWorld.xz + vec2(0.0, 6.0)));
+    // 河岸/港湾岸坎微坡（水面下沉感）+ 道路路肩微隆 + 城市台地微阶
+    vec2 bankG = vec2(covX.b - cover.b, covZ.b - cover.b) * 0.72;
+    vec2 roadG = -vec2(covX.g - cover.g, covZ.g - cover.g) * 0.24;
+    vec2 padG = -vec2(covX.a - cover.a, covZ.a - cover.a) * 0.16;
+    microGrad += (bankG + roadG + padG) * covFade;
     vec3 orthoCam = normalize(vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]));
     vec3 toCamera = vOrtho > 0.5 ? orthoCam : normalize(cameraPosition - vWorld);
     color = mix(color, uWater, cover.b * 0.92);
@@ -440,6 +454,13 @@ void main() {
     }
     color = color * (1.0 - veil) + ink;
   }
+  // 7.5m 底图微浮雕法线（从卫星/地形底图提取田埂、壕沟、台地与山脊细纹，无条件采样避开 mipmap 接缝，水面屏蔽）
+  float landWeight = 1.0 - smoothstep(0.15, 0.65, waterMask);
+  float mapStep = 1.0 / 1024.0;
+  float mapFade = (1.0 - smoothstep(0.002, 0.009, max(fwidth(vUv.x), fwidth(vUv.y)))) * landWeight;
+  float lumX = dot(texture2D(uMap, vUv + vec2(mapStep, 0.0)).rgb, vec3(0.28, 0.56, 0.16));
+  float lumZ = dot(texture2D(uMap, vUv + vec2(0.0, mapStep)).rgb, vec3(0.28, 0.56, 0.16));
+  microGrad += clamp(vec2(lum - lumX, lum - lumZ) * 2.2, vec2(-0.35), vec2(0.35)) * mapFade;
   // 地形平滑法线、建筑/山谷环境遮蔽（AO）与烘焙方向软阴影：单次纹理采样，零运行期开销消除三角面块感
   vec2 size = uBounds.zw - uBounds.xy;
   vec2 detailUv = (vWorld.xz - uBounds.xy) / max(size, vec2(1.0));
@@ -449,28 +470,43 @@ void main() {
   float bakedAo = 1.0;
   float bakedShadow = 1.0;
   if (uHasDetail > 0.5) {
-    vec4 det = texture2D(uDetail, clamp(detailUv, vec2(0.002), vec2(0.998)));
+    vec4 det = texture2D(uDetail, clamp(detailUv, vec2(0.0015), vec2(0.9985)));
     vec2 hSlope = det.rg * 2.0 - 1.0;
-    float ny = sqrt(max(0.08, 1.0 - dot(hSlope, hSlope)));
+    float ny = sqrt(max(0.06, 1.0 - dot(hSlope, hSlope)));
     smoothN = normalize(vec3(hSlope.x, ny, hSlope.y));
     bakedAo = det.b;
     bakedShadow = det.a;
   }
-  vec3 slopeN = normalize(vec3(smoothN.x * 2.55, smoothN.y, smoothN.z * 2.55));
-  vec3 reliefSun = normalize(vec3(-0.62, 0.42, 0.66));
+  // 坡面程序化地质冲沟/岩层微法线（仅作用在陆地坡面上，fwidth 抗锯齿零闪烁，水面与平地保持丝滑）
+  float slopeSteep = smoothstep(0.05, 0.30, length(smoothN.xz)) * landWeight;
+  float grainCoord = (vWorld.x * 0.042 + vWorld.z * 0.031);
+  float grainFade = (1.0 - smoothstep(0.14, 0.45, fwidth(grainCoord))) * slopeSteep * uShadowStrength;
+  if (grainFade > 0.01) {
+    vec2 p1 = vWorld.xz * 0.038;
+    vec2 p2 = vWorld.xz * 0.095 + vec2(4.7, 2.3);
+    vec2 g1 = vec2(cos(p1.x + sin(p1.y * 1.15)), cos(p1.y - sin(p1.x * 0.92))) * 0.14;
+    vec2 g2 = vec2(cos(p2.x * 1.1 - p2.y * 0.7), sin(p2.y * 1.2 + p2.x * 0.6)) * 0.09;
+    microGrad += (g1 + g2) * grainFade;
+  }
+  vec3 slopeN = normalize(vec3(smoothN.x * 2.85 + microGrad.x * (0.65 + 0.35 * uShadowStrength), smoothN.y, smoothN.z * 2.85 + microGrad.y * (0.65 + 0.35 * uShadowStrength)));
+  vec3 reliefSun = normalize(vec3(-0.62, 0.40, 0.66));
+  vec3 reliefRim = normalize(vec3(0.58, 0.34, -0.74));
   float shade = max(dot(slopeN, reliefSun), 0.0);
-  // 暖日光 + 冷天光双色地形立体着色，避免单调灰度平涂
-  vec3 sunTint = mix(vec3(0.84, 0.91, 1.02), vec3(1.10, 1.05, 0.96), shade);
-  float reliefAmp = max(uRelief, 0.48);
-  color *= (1.0 - reliefAmp * 0.48 + reliefAmp * 0.88 * shade) * mix(vec3(1.0), sunTint, 0.45 * uShadowStrength);
-  // 应用山谷/街区接触 AO 与建筑/山脊方向软阴影
-  float aoFactor = mix(1.0, mix(0.48, 1.07, bakedAo), uShadowStrength);
-  float shFactor = mix(1.0, mix(0.54, 1.0, bakedShadow), uShadowStrength);
-  color *= aoFactor * shFactor;
-  // 温和的高程明暗梯度：谷地略沉、高地与山脊略提亮，强化高低差层次
+  float rimFill = max(dot(slopeN, reliefRim), 0.0);
+  // 瑞士制图双色雕塑山体着色：暖日光迎坡 + 冷青天光背坡反光，保留背阴坡面纹理而不死黑
+  vec3 sunTint = mix(vec3(0.79, 0.89, 1.04), vec3(1.13, 1.07, 0.95), shade);
+  float reliefAmp = max(uRelief, 0.52);
+  color *= (1.0 - reliefAmp * 0.54 + reliefAmp * 0.96 * shade + reliefAmp * 0.14 * rimFill) * mix(vec3(1.0), sunTint, 0.52 * uShadowStrength);
+  // 山脊微高光 + 谷地/街区接触 AO + 13 点方向软阴影
+  float ridgeHighlight = smoothstep(0.84, 0.99, bakedAo) * slopeSteep * 0.09 * uShadowStrength;
+  float aoFactor = mix(1.0, mix(0.44, 1.09, bakedAo), uShadowStrength);
+  float shFactor = mix(1.0, mix(0.50, 1.0, bakedShadow), uShadowStrength);
+  color = color * (aoFactor * shFactor) + vec3(0.08, 0.09, 0.10) * ridgeHighlight;
+  // 聚焦可玩核心高程带（p5..p95）的冷谷暖岭梯度，大幅强化河谷与高地的立体落差感
   float elevRange = max(uElevationSpan.y - uElevationSpan.x, 12.0);
   float elevNorm = clamp((vWorld.y - uElevationSpan.x) / elevRange, 0.0, 1.0);
-  color *= mix(0.85, 1.18, smoothstep(0.0, 1.0, elevNorm));
+  vec3 elevTint = mix(vec3(0.80, 0.84, 0.90), vec3(1.20, 1.19, 1.14), smoothstep(0.0, 1.0, elevNorm));
+  color *= mix(vec3(mix(0.84, 1.18, elevNorm)), elevTint, 0.65 * uShadowStrength);
   // 两级坐标网格（受选项菜单开关控制）
   if (uShowGrid > 0.5) {
     vec2 minor = vWorld.xz / uGridSpacing, major = minor / 4.0;
@@ -480,13 +516,13 @@ void main() {
     float majorFade = 1.0 - smoothstep(0.03, 0.09, fwidth(major.x));
     color = mix(color, uGrid, max(minorLine * 0.36 * minorFade, majorLine * 0.42 * mix(0.55, 1.0, majorFade)));
   }
-  // 主/辅两级等高线（受选项菜单开关控制）
+  // 主/辅两级等高线（按地形起伏倍率等比缩放，始终对应真实 ~12-15m 高差，绝不出现密集水平斑马纹）
   if (uShowContours > 0.5) {
-    float altMajor = vWorld.y / uContourInterval;
+    float altMajor = vWorld.y / max(uContourInterval * uContourScale, 1.0);
     float altMinor = altMajor * 2.0;
-    float majorContour = line(altMajor, 1.15) * smoothstep(0.012, 0.16, fwidth(altMajor)) * (1.0 - smoothstep(0.55, 1.15, fwidth(altMajor)));
-    float minorContour = line(altMinor, 0.85) * smoothstep(0.015, 0.14, fwidth(altMinor)) * (1.0 - smoothstep(0.32, 0.72, fwidth(altMinor))) * 0.45;
-    color = mix(color, uContour, clamp(max(majorContour * 0.65, minorContour), 0.0, 0.78));
+    float majorContour = line(altMajor, 1.05) * smoothstep(0.014, 0.16, fwidth(altMajor)) * (1.0 - smoothstep(0.50, 1.05, fwidth(altMajor)));
+    float minorContour = line(altMinor, 0.80) * smoothstep(0.018, 0.14, fwidth(altMinor)) * (1.0 - smoothstep(0.30, 0.68, fwidth(altMinor))) * 0.36;
+    color = mix(color, uContour, clamp(max(majorContour * 0.56, minorContour), 0.0, 0.68));
   }
   // 透视模式下远景轻度冷色空气透视，拉开纵深层次
   if (vOrtho < 0.5) {
@@ -527,6 +563,7 @@ export function terrainMaterial(
       uGridSpacing: { value: 250 },
       uContour: { value: new Color() },
       uContourInterval: { value: 15 },
+      uContourScale: { value: 1 },
       uBounds: { value: [bounds.xmin, bounds.zmin, bounds.xmax, bounds.zmax] },
       uElevationSpan: { value: elevationSpan },
       uCover: { value: null as Texture | null },
@@ -601,6 +638,9 @@ export function terrainMaterial(
     },
     setShowContours(show: boolean) {
       m.uniforms.uShowContours.value = show ? 1 : 0;
+    },
+    setContourScale(scale: number) {
+      m.uniforms.uContourScale.value = Math.max(1, scale);
     },
   };
 }

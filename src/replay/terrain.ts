@@ -81,7 +81,7 @@ export interface ReplayTerrain {
 
 export interface BuildingBox { x: number; z: number; w: number; l: number; h: number; yaw: number }
 
-interface BuildingTemplate { geometry: BufferGeometry; matrices: Matrix4[]; enterable: boolean }
+export interface BuildingTemplate { geometry: BufferGeometry; matrices: Matrix4[]; enterable: boolean }
 
 /** 每个模板在 GLB 里只有一个节点，位置、旋转和缩放来自游戏的实例表。 */
 export async function loadBuildingTemplates(bytes: ArrayBuffer): Promise<BuildingTemplate[]> {
@@ -131,11 +131,18 @@ function flatNormals(g: BufferGeometry) {
 const triangles = (g: BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 
 /**
- * 分位感知自适应地形起伏增强：
- * 真实战场图常因边角孤立山崖拉大 min..max，但 90% 可玩区（p5..p95）仅 5–20m 导致视觉偏平。
- * 按核心可玩高差（p95 - p5）决定基础夸张倍率，同时封顶总视觉高差，避免尖峰失真；支持运行期倍率滑块实时缩放。
+ * 分位感知软膝非线性地形起伏雕刻：
+ * - 真实战场图常因地图四角孤立山崖拉大 min..max（如 Central Village 边峰 268m，而 90% 交战区仅 100..145m；
+ *   River / Baltiisk / Coal Mountain 交战区核心高差更仅 3..18m），线性压缩会把交战区压扁成纸片。
+ * - 在核心可玩高程带（p5..p95）内采用充沛且忠于比例的线性雕刻（目标视觉高差 ~130–240m），
+ *   超出 p95 的边角孤峰与低于 p5 的深槽用 C1 平滑双曲正切软膝（tanh）自然收束，既无折点又绝不刺出尖峰；
+ * - 返回 shadeMin / shadeMax 供着色器将明暗高程渐变聚焦于交战区（p5..p95），显著拉开丘陵与河谷层次。
  */
-export function computeReliefTransform(samples: Float32Array, multiplier = 1.0) {
+export function computeReliefTransform(
+  samples: Float32Array,
+  multiplier = 1.0,
+  seaMask?: Uint8Array,
+) {
   let minY = Infinity, maxY = -Infinity;
   for (let i = 0; i < samples.length; i++) {
     const y = samples[i];
@@ -145,43 +152,100 @@ export function computeReliefTransform(samples: Float32Array, multiplier = 1.0) 
   const span = maxY - minY;
   if (!Number.isFinite(span) || span < 0.5) {
     const base = Number.isFinite(minY) ? minY : 0;
-    return { baseY: base, scale: 1, minVis: base, maxVis: base, mapY: (y: number) => y };
+    return { baseY: base, scale: 1, minVis: base, maxVis: base, shadeMin: base, shadeMax: base, p5: base, p95: base, mapY: (y: number) => y };
   }
-  // 采样约 4096 点估计 p5..p95 可玩核心高差
-  const step = Math.max(1, Math.floor(samples.length / 4096));
+  // 采样约 4096 点估计陆地可玩核心高差（p5..p95）；沿海图剔除 class 5 海面，防止 69% 平海拉低 p95 导致陆地过度放大
+  const hasSea = !!seaMask && seaMask.length === samples.length;
   const sub: number[] = [];
-  for (let i = 0; i < samples.length; i += step) sub.push(samples[i]);
+  if (hasSea) {
+    let landCount = 0;
+    for (let i = 0; i < samples.length; i++) if (!seaMask[i]) landCount++;
+    if (landCount >= 32) {
+      const step = Math.max(1, Math.floor(landCount / 4096));
+      let seen = 0;
+      for (let i = 0; i < samples.length; i++) {
+        if (seaMask[i]) continue;
+        if (seen % step === 0) sub.push(samples[i]);
+        seen++;
+      }
+    }
+  }
+  if (sub.length < 32) {
+    sub.length = 0;
+    const step = Math.max(1, Math.floor(samples.length / 4096));
+    for (let i = 0; i < samples.length; i += step) sub.push(samples[i]);
+  }
   sub.sort((a, b) => a - b);
   const p5 = sub[Math.floor(sub.length * 0.05)] ?? minY;
   const p95 = sub[Math.floor(sub.length * 0.95)] ?? maxY;
-  const coreSpan = Math.max(1, p95 - p5);
+  const coreSpan = Math.max(1.5, p95 - p5);
 
-  const rawBase = coreSpan < 10 ? 4.0 : coreSpan < 24 ? 3.2 : coreSpan < 48 ? 2.55 : 2.1;
-  const maxSafe = Math.max(1.6, 440 / Math.max(span, 1));
-  const baseScale = Math.min(rawBase, maxSafe);
   const mult = Math.max(0, Math.min(2.5, multiplier));
-  const scale = mult <= 0.05 ? 1.0 : Math.max(1.0, Math.min(6.5, baseScale * mult));
-  const mapY = (y: number) => minY + (y - minY) * scale;
-  return { baseY: minY, scale, minVis: minY, maxVis: minY + span * scale, mapY };
+  if (mult <= 0.05) {
+    return {
+      baseY: minY,
+      scale: 1,
+      minVis: minY,
+      maxVis: maxY,
+      shadeMin: p5,
+      shadeMax: Math.max(p95, p5 + 1),
+      p5,
+      p95,
+      mapY: (y: number) => y,
+    };
+  }
+
+  // 核心区视觉高差目标：平坦/河谷图给足雕刻倍率（5.5–7.5×），丘陵图给 3.5–4.1×（视觉核心 ~175–205m），立体而自然无峭壁拉扯
+  const targetCore = Math.min(205, 105 + coreSpan * 1.95);
+  const baseCoreScale = Math.max(2.5, Math.min(7.5, targetCore / Math.max(coreSpan, 2.2)));
+  const scale = Math.max(1.0, Math.min(11.0, baseCoreScale * mult));
+
+  const visP95 = p5 + (p95 - p5) * scale;
+  const highCap = Math.max(135, 225 * Math.max(0.55, mult));
+  const lowCap = Math.max(65, 110 * Math.max(0.55, mult));
+
+  const mapY = (y: number) => {
+    if (y > p95) {
+      return visP95 + highCap * Math.tanh(((y - p95) * scale) / highCap);
+    }
+    if (y < p5) {
+      return p5 - lowCap * Math.tanh(((p5 - y) * scale) / lowCap);
+    }
+    return p5 + (y - p5) * scale;
+  };
+  const minVis = mapY(minY);
+  const maxVis = mapY(maxY);
+  return {
+    baseY: minY,
+    scale,
+    minVis,
+    maxVis,
+    shadeMin: minVis + (p5 - minVis) * 0.45,
+    shadeMax: visP95 + Math.min(45, (maxVis - visP95) * 0.28),
+    p5,
+    p95,
+    mapY,
+  };
 }
 
 /**
- * 载入期一次性烘焙 384×384 地形/建筑光影细节贴图（约 8–12ms，运行期仅 1 次 texture2D 零额外通道开销）：
- * - R/G：高分辨率 Sobel 平滑地表法线（彻底消除网格三角面棱角，微丘河岸柔和立体）
- * - B  ：多尺度山谷环境遮蔽（Horizon AO）+ 建筑群柔和接触阴影（街道纵深与接地感）
- * - A  ：沿太阳方向的地形山脊 + 实体建筑软投射阴影
+ * 载入期一次性烘焙 768×768 高清地形/建筑光影细节贴图（约 20ms，运行期仅 1 次 texture2D 零额外通道开销）：
+ * - R/G：高分辨率 Sobel 平滑地表法线（~11.7m/像素，微丘、堤岸与山脊坡折丝滑细腻）
+ * - B  ：三尺度地形凹凸环境遮蔽（近距沟壑微曲率 + 中距坡脚/山谷 AO + 建筑群街道接触 AO，山脊略提亮）
+ * - A  ：沿太阳方向的 13 点地形山脊 + 实体建筑软投射阴影
  */
 export function bakeTerrainDetailTexture(
   bounds: Bounds,
   visHeight: (x: number, z: number) => number,
   occluders: readonly BuildingFootprint[],
-  size = 512,
+  size = 768,
 ): DataTexture {
   const w = Math.max(1, bounds.xmax - bounds.xmin);
   const d = Math.max(1, bounds.zmax - bounds.zmin);
   const cellX = w / size;
   const cellZ = d / size;
   const n = size * size;
+  const resRatio = size / 512;
   const hGrid = new Float32Array(n);
   const occGrid = new Float32Array(n);
   const bldgMask = new Float32Array(n);
@@ -198,7 +262,7 @@ export function bakeTerrainDetailTexture(
   }
 
   // 光栅化所有建筑屋顶视觉高程，供接触 AO 与方向软阴影使用
-  const pad = Math.min(cellX, cellZ) * 0.4;
+  const pad = Math.min(cellX, cellZ) * 0.42;
   for (const b of occluders) {
     const reach = Math.hypot(b.hx, b.hz) + pad;
     const minGx = Math.max(0, Math.floor(((b.x - reach - bounds.xmin) / w) * size));
@@ -224,29 +288,31 @@ export function bakeTerrainDetailTexture(
     }
   }
 
-  // 2 趟分离式盒滤，将建筑占地扩散为柔和街道/底座接触 AO
+  // 2 趟分离式盒滤，将建筑占地扩散为柔和街道/底座接触 AO（半径随贴图分辨率等比缩放保持恒定世界宽度）
+  const aoRad = Math.max(2, Math.round(2 * resRatio));
+  const aoNorm = 1 / (aoRad * 2 + 1);
   const tmpMask = new Float32Array(n);
   const aoMask = new Float32Array(n);
   for (let gz = 0; gz < size; gz++) {
     const row = gz * size;
     for (let gx = 0; gx < size; gx++) {
       let sum = 0;
-      for (let k = -2; k <= 2; k++) {
+      for (let k = -aoRad; k <= aoRad; k++) {
         const xk = gx + k < 0 ? 0 : gx + k >= size ? size - 1 : gx + k;
         sum += bldgMask[row + xk];
       }
-      tmpMask[row + gx] = sum * 0.2;
+      tmpMask[row + gx] = sum * aoNorm;
     }
   }
   for (let gz = 0; gz < size; gz++) {
     const row = gz * size;
     for (let gx = 0; gx < size; gx++) {
       let sum = 0;
-      for (let k = -2; k <= 2; k++) {
+      for (let k = -aoRad; k <= aoRad; k++) {
         const zk = gz + k < 0 ? 0 : gz + k >= size ? size - 1 : gz + k;
         sum += tmpMask[zk * size + gx];
       }
-      aoMask[row + gx] = sum * 0.2;
+      aoMask[row + gx] = sum * aoNorm;
     }
   }
 
@@ -255,9 +321,13 @@ export function bakeTerrainDetailTexture(
   const sunLenXZ = Math.hypot(-0.62, 0.66);
   const sdx = -0.62 / sunLenXZ;
   const sdz = 0.66 / sunLenXZ;
-  const sunSlope = 0.42 / sunLenXZ; // tan(elevation) ≈ 0.464
+  const sunSlope = 0.40 / sunLenXZ; // 略低太阳仰角（~21.8°），让微丘、河堤与街区拉出更立体的雕塑明暗
   const stepDist = (cellX + cellZ) * 0.5;
-  const shadowTaps = [0.7, 1.35, 2.1, 3.0, 4.5, 6.5, 9, 13, 18, 24, 32];
+  const baseTaps = [0.65, 1.2, 1.9, 2.8, 4.0, 5.6, 7.8, 10.5, 14, 18.5, 24, 31, 40];
+  const shadowTaps = baseTaps.map(s => s * resRatio);
+  const rMicro = Math.max(1, Math.round(1.2 * resRatio));
+  const rNear = Math.max(2, Math.round(3.0 * resRatio));
+  const rFar = Math.max(5, Math.round(8.5 * resRatio));
 
   for (let gz = 0; gz < size; gz++) {
     const zm = gz > 0 ? gz - 1 : 0;
@@ -279,22 +349,26 @@ export function bakeTerrainDetailTexture(
       const nx = -dhdx * invLen;
       const nz = -dhdz * invLen;
 
-      // 2. 双尺度地形凹凸 AO（山谷/坡脚微暗，山脊略明）+ 建筑群接触 AO
-      const r1 = 2, r2 = 6;
+      // 2. 三尺度地形凹凸 AO（微沟壑 + 坡脚/河谷 + 宏观山谷微暗，山脊脊线微亮）+ 建筑群接触 AO
+      const hMicro = (
+        hGrid[Math.max(0, gz - rMicro) * size + gx] + hGrid[Math.min(size - 1, gz + rMicro) * size + gx]
+        + hGrid[row + Math.max(0, gx - rMicro)] + hGrid[row + Math.min(size - 1, gx + rMicro)]
+      ) * 0.25;
       const hNear = (
-        hGrid[Math.max(0, gz - r1) * size + gx] + hGrid[Math.min(size - 1, gz + r1) * size + gx]
-        + hGrid[row + Math.max(0, gx - r1)] + hGrid[row + Math.min(size - 1, gx + r1)]
+        hGrid[Math.max(0, gz - rNear) * size + gx] + hGrid[Math.min(size - 1, gz + rNear) * size + gx]
+        + hGrid[row + Math.max(0, gx - rNear)] + hGrid[row + Math.min(size - 1, gx + rNear)]
       ) * 0.25;
       const hFar = (
-        hGrid[Math.max(0, gz - r2) * size + gx] + hGrid[Math.min(size - 1, gz + r2) * size + gx]
-        + hGrid[row + Math.max(0, gx - r2)] + hGrid[row + Math.min(size - 1, gx + r2)]
+        hGrid[Math.max(0, gz - rFar) * size + gx] + hGrid[Math.min(size - 1, gz + rFar) * size + gx]
+        + hGrid[row + Math.max(0, gx - rFar)] + hGrid[row + Math.min(size - 1, gx + rFar)]
       ) * 0.25;
-      const concavity = Math.max(-0.22, Math.min(0.85, ((hNear - hc) * 0.65 + (hFar - hc) * 0.35) / 13));
-      const terrainAo = Math.max(0.40, Math.min(1.0, 0.90 - concavity * 0.56));
-      const buildingAo = 1.0 - Math.min(0.68, aoMask[idx] * 0.68 + bldgMask[idx] * 0.24);
-      const ao = Math.max(0.22, Math.min(1.0, terrainAo * buildingAo));
+      const laplacian = (hMicro - hc) * 0.45 + (hNear - hc) * 0.35 + (hFar - hc) * 0.20;
+      const concavity = Math.max(-0.34, Math.min(0.92, laplacian / 14));
+      const terrainAo = Math.max(0.34, Math.min(1.0, 0.87 - concavity * 0.56));
+      const buildingAo = 1.0 - Math.min(0.70, aoMask[idx] * 0.68 + bldgMask[idx] * 0.24);
+      const ao = Math.max(0.20, Math.min(1.0, terrainAo * buildingAo));
 
-      // 3. 11 点方向软投射阴影（近距建筑群街区投影 + 远距山脊轮廓投影）
+      // 3. 13 点方向软投射阴影（近距建筑群街区投影 + 远距山脊轮廓投影）
       let maxShadow = 0;
       for (let t = 0; t < shadowTaps.length; t++) {
         const s = shadowTaps[t];
@@ -304,16 +378,16 @@ export function bakeTerrainDetailTexture(
         const distM = s * stepDist;
         const sIdx = sz * size + sx;
         const isBuildingCast = bldgMask[sIdx] > 0.08 && bldgMask[idx] < 0.15;
-        const effSlope = isBuildingCast ? sunSlope * 0.68 : sunSlope;
+        const effSlope = isBuildingCast ? sunSlope * 0.66 : sunSlope;
         const over = occGrid[sIdx] - (hc + distM * effSlope);
         if (over > 0) {
-          const penumbra = Math.min(1, over / Math.max(isBuildingCast ? 4.5 : 8, distM * (isBuildingCast ? 0.09 : 0.14)));
-          const atten = isBuildingCast ? (1 - t * 0.03) : (1 - t * 0.05);
+          const penumbra = Math.min(1, over / Math.max(isBuildingCast ? 4.2 : 7.5, distM * (isBuildingCast ? 0.085 : 0.13)));
+          const atten = isBuildingCast ? (1 - t * 0.025) : (1 - t * 0.042);
           const sh = penumbra * atten;
           if (sh > maxShadow) maxShadow = sh;
         }
       }
-      const lightVis = 1.0 - Math.min(0.76, maxShadow * 0.76);
+      const lightVis = 1.0 - Math.min(0.80, maxShadow * 0.80);
 
       const o = idx * 4;
       rgba[o] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
@@ -694,7 +768,7 @@ function finishTerrain(
   groundTriangles: number,
   surfaceHeight: (x: number, z: number) => number,
   owned: { dispose(): void }[],
-  onReliefChange?: (multiplier: number) => { scale: number; minVis: number; maxVis: number; mapY: (y: number) => number },
+  onReliefChange?: (multiplier: number) => { scale: number; minVis: number; maxVis: number; shadeMin: number; shadeMax: number; mapY: (y: number) => number },
 ): ReplayTerrain {
   let roadTriangles = 0;
   let roadGeo: BufferGeometry | null = null;
@@ -723,7 +797,8 @@ function finishTerrain(
       if (!onReliefChange) return;
       const next = onReliefChange(multiplier);
       reliefScale = next.scale;
-      ground.setElevationSpan(next.minVis, next.maxVis);
+      ground.setElevationSpan(next.shadeMin, next.shadeMax);
+      ground.setContourScale(Math.max(1, next.scale * 0.82));
       set.updateRelief(next.mapY);
       if (roadGeo) {
         const rPos = roadGeo.getAttribute("position");
@@ -788,20 +863,23 @@ export function heightfieldTerrain(
   light: LightUniforms,
   theme: ReplayTheme,
   opts: { bounds: Bounds; segments: number; heightAt: (x: number, z: number) => number; map: Texture;
-    buildings?: BuildingBox[]; templates?: BuildingTemplate[] },
+    buildings?: BuildingBox[]; templates?: BuildingTemplate[]; isSeaAt?: (x: number, z: number) => boolean },
 ): ReplayTerrain {
   const { bounds, segments: n } = opts;
   const w = bounds.xmax - bounds.xmin, d = bounds.zmax - bounds.zmin;
   const geo = new PlaneGeometry(w, d, n, n).rotateX(-Math.PI / 2).translate(bounds.xmin + w / 2, 0, bounds.zmin + d / 2);
   const pos = geo.getAttribute("position");
   const rawSamples = new Float32Array((n + 1) * (n + 1));
+  const seaMask = opts.isSeaAt ? new Uint8Array(rawSamples.length) : undefined;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), z = pos.getZ(i);
     const y = opts.heightAt(x, z);
     const gx = Math.round((x - bounds.xmin) / w * n), gz = Math.round((z - bounds.zmin) / d * n);
-    rawSamples[gx + gz * (n + 1)] = y;
+    const cell = gx + gz * (n + 1);
+    rawSamples[cell] = y;
+    if (seaMask && opts.isSeaAt) seaMask[cell] = opts.isSeaAt(x, z) ? 1 : 0;
   }
-  const relief = computeReliefTransform(rawSamples);
+  const relief = computeReliefTransform(rawSamples, 1.0, seaMask);
   const visSamples = new Float32Array(rawSamples.length);
   const vertIndex = new Int32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
@@ -817,7 +895,8 @@ export function heightfieldTerrain(
   applyRelief(relief);
   const rawHeight = gridHeight(bounds, n, rawSamples);
   const height = gridHeight(bounds, n, visSamples);
-  const ground = terrainMaterial(light, theme, opts.map, bounds, [relief.minVis, relief.maxVis]);
+  const ground = terrainMaterial(light, theme, opts.map, bounds, [relief.shadeMin, relief.shadeMax]);
+  ground.setContourScale(Math.max(1, relief.scale * 0.82));
   const root = new Group();
   root.add(new Mesh(geo, ground.material));
   const skirt = buildTerrainSkirt(bounds, n, visSamples, relief.minVis, relief.maxVis, theme);
@@ -835,7 +914,7 @@ export function heightfieldTerrain(
     root, bounds, height, rawHeight, relief.scale, ground, houses, skirt, set, theme,
     triangles(geo), gridHeight(bounds, n, visSamples, true), [geo, unit, opts.map],
     mult => {
-      const next = computeReliefTransform(rawSamples, mult);
+      const next = computeReliefTransform(rawSamples, mult, seaMask);
       applyRelief(next);
       skirt.update(visSamples, next.minVis, next.maxVis);
       return next;
@@ -874,22 +953,50 @@ export async function glbTerrain(light: LightUniforms, theme: ReplayTheme, bytes
   const bounds = { xmin, xmax, zmin, zmax };
   const n = Math.round(Math.sqrt(pos.count)) - 1;
   const rawSamples = new Float32Array((n + 1) * (n + 1));
+  const vertIndex = new Int32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     const gx = Math.round((pos.getX(i) - xmin) / (xmax - xmin) * n), gz = Math.round((pos.getZ(i) - zmin) / (zmax - zmin) * n);
-    rawSamples[gx + gz * (n + 1)] = pos.getY(i);
+    const cell = gx + gz * (n + 1);
+    vertIndex[i] = cell;
+    rawSamples[cell] = pos.getY(i);
+  }
+  // 同样去除 GLB 地形网格里射线误中机库/高楼屋顶的孤立尖峰
+  if (n >= 4) {
+    const stride = n + 1;
+    const nbrs = new Float32Array(8);
+    for (let pass = 0; pass < 2; pass++) {
+      const next = new Float32Array(rawSamples);
+      for (let gz = 1; gz < n; gz++) {
+        const row = gz * stride;
+        for (let gx = 1; gx < n; gx++) {
+          const val = rawSamples[row + gx];
+          nbrs[0] = rawSamples[row - stride + gx - 1];
+          nbrs[1] = rawSamples[row - stride + gx];
+          nbrs[2] = rawSamples[row - stride + gx + 1];
+          nbrs[3] = rawSamples[row + gx - 1];
+          nbrs[4] = rawSamples[row + gx + 1];
+          nbrs[5] = rawSamples[row + stride + gx - 1];
+          nbrs[6] = rawSamples[row + stride + gx];
+          nbrs[7] = rawSamples[row + stride + gx + 1];
+          nbrs.sort();
+          const med = 0.5 * (nbrs[3] + nbrs[4]);
+          if (val - med > 5.5 && val - nbrs[5] > 4.5) next[row + gx] = med;
+        }
+      }
+      rawSamples.set(next);
+    }
   }
   const relief = computeReliefTransform(rawSamples);
   const visSamples = new Float32Array(rawSamples.length);
-  const vertRawY = new Float32Array(pos.count);
-  for (let i = 0; i < pos.count; i++) vertRawY[i] = pos.getY(i);
   const applyRelief = (next: ReturnType<typeof computeReliefTransform>) => {
     for (let i = 0; i < rawSamples.length; i++) visSamples[i] = next.mapY(rawSamples[i]);
-    for (let i = 0; i < pos.count; i++) pos.setY(i, next.mapY(vertRawY[i]));
+    for (let i = 0; i < pos.count; i++) pos.setY(i, visSamples[vertIndex[i]]);
     pos.needsUpdate = true;
   };
   applyRelief(relief);
 
-  const ground = terrainMaterial(light, theme, map, bounds, [relief.minVis, relief.maxVis]);
+  const ground = terrainMaterial(light, theme, map, bounds, [relief.shadeMin, relief.shadeMax]);
+  ground.setContourScale(Math.max(1, relief.scale * 0.82));
   const houses = buildingMaterial(light, theme, bounds);
   const root = new Group();
   root.add(new Mesh(geo, ground.material));

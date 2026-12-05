@@ -343,7 +343,8 @@ function syncUnitMini() {
   $("unit-mini-dot").style.background = card.owner?.color ?? "";
   $("unit-mini-name").textContent = card.name;
   const hp = card.readings?.health == null ? card.status : `${Math.round(card.readings.health * 10) / 10}/${card.readings.maxHealth ?? "?"} HP`;
-  $("unit-mini-sub").textContent = hp;
+  const radTag = card.radarState === "on" ? " · 雷达开" : card.radarState === "off" ? " · 雷达关" : "";
+  $("unit-mini-sub").textContent = `${hp}${radTag}`;
 }
 
 function sync() {
@@ -375,8 +376,16 @@ function sync() {
   const specBits: string[] = [];
   if (spec) {
     specBits.push(`对地 ${spec.opticsGround}m`);
+    if (card.radarState === "on") {
+      specBits.push(`雷达开 ${spec.radarLowAlt || spec.opticsLowAlt}/${spec.radarHighAlt || spec.opticsHighAlt}m`);
+    } else if (card.radarState === "off") {
+      specBits.push(`雷达关 (被动 ${spec.opticsLowAlt}/${spec.opticsHighAlt}m)`);
+    } else if (card.radarState === "assumed_on") {
+      specBits.push(`雷达估开 ${spec.radarLowAlt}/${spec.radarHighAlt}m`);
+    } else if (spec.opticsLowAlt !== spec.opticsGround || spec.opticsHighAlt !== spec.opticsGround) {
+      specBits.push(`对空 ${spec.opticsLowAlt}/${spec.opticsHighAlt}m`);
+    }
     if (spec.stealth > 1) specBits.push(`隐蔽 ${spec.stealth}×`);
-    if (spec.radarLowAlt > 0) specBits.push(`雷达 ${spec.radarLowAlt}/${spec.radarHighAlt}m`);
     if (spec.speedRoad > 0) specBits.push(`极速 ${Math.round(spec.speedRoad)}`);
   }
   $("unit-specs").textContent = specBits.length ? specBits.join(" · ") : "—";

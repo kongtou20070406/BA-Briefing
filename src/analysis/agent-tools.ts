@@ -796,6 +796,10 @@ export class ReplayAgentToolkit {
       carried: u.carried,
       reportMetric: this.scene.report?.unitMetrics[String(u.id)] ?? null,
       specs: unitSpecById(u.unit) ?? null,
+      hasRadarTelemetry: this.scene.hasRadarTelemetry,
+      radarEvents: u.radar
+        ? Array.from({ length: Math.floor(u.radar.length / 2) }, (_, i) => ({ t: u.radar![i * 2], active: u.radar![i * 2 + 1] !== 0 }))
+        : [],
       waypoints,
     };
   }

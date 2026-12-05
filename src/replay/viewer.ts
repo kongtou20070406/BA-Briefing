@@ -21,7 +21,8 @@ import { projectileModelKinds, unitModel } from "./models";
 import { ObjectiveLayer } from "./objectives";
 import { clock, MatchPlayback, type MatchOptions } from "./playback";
 import { ProjectileLayer } from "./projectiles";
-import { prepareScene, sampleTrack, supplyLabelAt, type ReplayScene, type SceneFile } from "./scene";
+import { unitSpecById } from "../import/unit-specs";
+import { prepareScene, radarStatusAt, sampleTrack, supplyLabelAt, type RadarLiveState, type ReplayScene, type SceneFile } from "./scene";
 import { ReplayStage, type Projection } from "./stage";
 import { heightfieldTerrain, type ReplayTerrain } from "./terrain";
 import { assignPlayerStyles, briefingTheme, playerLabels, type PlayerStyle, type ReplayTheme } from "./theme";
@@ -74,6 +75,10 @@ export interface UnitCard {
   owner: PlayerStyle | undefined;
   status: string;
   readings: ReturnType<typeof statusAt> | undefined;
+  /** 防空雷达当前实时状态（"on" 实测开 / "off" 实测关 / "assumed_on" 旧静态存档估算开 / "none" 无雷达）。 */
+  radarState: RadarLiveState;
+  /** 本局中该单位的雷达开关切换次数。 */
+  radarToggles: number;
 }
 
 const SPEEDS = [0.5, 1, 2, 4, 8, 16, 32];
@@ -212,6 +217,8 @@ export class ReplayViewer {
   private unitLabelsSub: HTMLElement | null = null;
   private captionsSub: HTMLElement | null = null;
   private visionSub: HTMLElement | null = null;
+  private legacyRadarRow: HTMLElement | null = null;
+  private radarTelemetryHint: HTMLElement | null = null;
   private reliefMultiplier = 1.0;
   private shadowStrength = 1.0;
   private showGrid = true;
@@ -468,6 +475,7 @@ export class ReplayViewer {
     this.el.kicker.textContent = `对局 #${scene.match}`;
     this.el.title.textContent = scene.mapName || scene.map || "未知地图";
     this.el.note.textContent = `${scene.players.length} 名玩家 · ${scene.units.length} 个单位 · ${clock(scene.duration)}`;
+    this.syncRadarTelemetryUi();
     this.el.empty.hidden = true;
     this.root.classList.add("rv-loaded");
     this.setStatus(map ? "" : failure ? `地图资源载入失败（${failure}），改用平地显示。` : `没有 ${scene.map ?? "这张地图"} 的地图资源，改用平地显示。`);
@@ -766,6 +774,14 @@ export class ReplayViewer {
       this.vision.setShowRadar(on);
       this.stage.invalidate();
     }).row;
+    const legacyRadarRow = switchOption("旧存档假定雷达开启", this.vision.assumeRadarOnLegacy, on => {
+      this.vision.setAssumeRadarWhenMissing(on);
+      this.stage.invalidate();
+      this.onChange?.();
+    }).row;
+    this.legacyRadarRow = legacyRadarRow;
+    const radarTelemetryHint = html("div", "rv-opt-hint", "导入 .replay.zip 自动同步实时雷达开关");
+    this.radarTelemetryHint = radarTelemetryHint;
     const spotSwitch = switchOption("点亮连线与锁定环", this.vision.spotIndicatorsVisible, on => {
       this.vision.setShowSpotIndicators(on);
       this.stage.invalidate();
@@ -782,9 +798,10 @@ export class ReplayViewer {
       item.append(html("i", cls), text);
       legend.append(item);
     }
-    visSub.append(radarSwitch, spotSwitch, legend);
+    visSub.append(radarSwitch, legacyRadarRow, radarTelemetryHint, spotSwitch, legend);
     this.visionSub = visSub;
     this.syncSubControls(visSub, this.vision.currentMode !== "off");
+    this.syncRadarTelemetryUi();
 
     visRow.append(visHead, visSeg, visSub);
     layersGroup.append(layersGrid, visRow);
@@ -1429,6 +1446,19 @@ export class ReplayViewer {
     this.effects.end();
   }
 
+  private syncRadarTelemetryUi() {
+    const live = !!this.match?.scene.hasRadarTelemetry;
+    if (this.legacyRadarRow) {
+      this.legacyRadarRow.hidden = live;
+      this.legacyRadarRow.style.display = live ? "none" : "";
+    }
+    if (this.radarTelemetryHint) {
+      this.radarTelemetryHint.textContent = live
+        ? "实时雷达开关已从回放流同步（关机不绘雷达包络）"
+        : "静态示例无雷达开关流 · 可按上方开关切换估算状态";
+    }
+  }
+
   private lastVisionHudText = "";
   private syncVisionHud() {
     const mode = this.vision.currentMode;
@@ -1439,9 +1469,26 @@ export class ReplayViewer {
       return;
     }
     const s = this.vision.summary;
+    const rs = this.vision.radarSummary;
+    let radarText: string;
+    if (!this.vision.radarVisible) {
+      radarText = "雷达图层关";
+    } else if (rs.liveTelemetry) {
+      if (mode === "both") {
+        radarText = (rs.alphaOn + rs.bravoOn) > 0
+          ? `实时雷达 A:${rs.alphaOn}开 / B:${rs.bravoOn}开`
+          : "实时雷达 双方静默";
+      } else {
+        const on = mode === "alpha" ? rs.alphaOn : rs.bravoOn;
+        const off = mode === "alpha" ? rs.alphaOff : rs.bravoOff;
+        radarText = on > 0 ? `实时雷达 ${on}开/${off}关` : (off > 0 ? `实时雷达 全关(${off})` : "无防空雷达");
+      }
+    } else {
+      radarText = this.vision.assumeRadarOnLegacy ? "雷达按开机估算" : "雷达按静默估算";
+    }
     const text = mode === "both"
-      ? "双方对照 · 蓝 Alpha / 红 Bravo / 暖白互见 · 虚线雷达"
-      : `${mode === "alpha" ? "Alpha" : "Bravo"} 视野 · 点亮 ${s.spotted + s.firingExposed}/${s.totalEnemies}${s.firingExposed ? `（开火 ${s.firingExposed}）` : ""} · 斜纹掩体 / 虚线雷达`;
+      ? `双方对照 · 蓝 Alpha / 红 Bravo / 暖白互见 · ${radarText}`
+      : `${mode === "alpha" ? "Alpha" : "Bravo"} 视野 · 点亮 ${s.spotted + s.firingExposed}/${s.totalEnemies}${s.firingExposed ? `（开火 ${s.firingExposed}）` : ""} · ${radarText}`;
     if (text !== this.lastVisionHudText) {
       this.lastVisionHudText = text;
       hud.textContent = text;
@@ -1650,7 +1697,14 @@ export class ReplayViewer {
           : vis.state === "firing_exposed"
             ? ` · 开火暴露(${vis.distance ?? "?"}m)`
             : ` · 已点亮(${this.match?.scene.byId.get(vis.spotterId ?? -1)?.name ?? "友军"} ${vis.distance ?? "?"}m)`;
-      hover.replaceChildren(Object.assign(html("b"), { textContent: card.name }), ` ${card.owner?.label ?? ""} · ${card.playerName} · ${card.status}${visText}`);
+      const radText = card.radarState === "on"
+        ? " · 雷达开"
+        : card.radarState === "off"
+          ? " · 雷达关"
+          : card.radarState === "assumed_on"
+            ? " · 雷达(估)"
+            : "";
+      hover.replaceChildren(Object.assign(html("b"), { textContent: card.name }), ` ${card.owner?.label ?? ""} · ${card.playerName} · ${card.status}${radText}${visText}`);
       hover.style.setProperty("--rv-tag", card.owner?.color ?? this.theme.players.neutral);
     } else {
       if (this.badges.showsSupplyTitle(id)) return;
@@ -1708,6 +1762,12 @@ export class ReplayViewer {
     const match = this.match;
     const u = id === null ? undefined : match?.scene.byId.get(id);
     if (!match || !u) return null;
+    const spec = unitSpecById(u.unit);
+    const hasRadarHw = !!(spec?.isAirDefenseRadar || (u.radar?.length ?? 0) > 0);
+    const aliveNow = this.t >= u.born && this.t < (u.death ?? Infinity) && this.t < (u.end ?? Infinity);
+    const radarState: RadarLiveState = aliveNow
+      ? radarStatusAt(u, hasRadarHw, this.t, match.scene.hasRadarTelemetry, this.vision.assumeRadarOnLegacy)
+      : (hasRadarHw ? "off" : "none");
     return {
       id: u.id,
       name: u.name,
@@ -1716,8 +1776,10 @@ export class ReplayViewer {
       playerName: this.playerName(u.player),
       owner: this.styles.get(u.player),
       status: match.status(u.id, this.t),
-      readings: u.status && this.t >= u.born && this.t < (u.death ?? Infinity) && this.t < (u.end ?? Infinity)
+      readings: u.status && aliveNow
         ? statusAt(u.status, u.foot, this.t) : undefined,
+      radarState,
+      radarToggles: u.radar ? Math.floor(u.radar.length / 2) : 0,
     };
   }
 

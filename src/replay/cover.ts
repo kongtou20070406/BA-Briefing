@@ -6,11 +6,20 @@ import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RGBAFormat, Unsign
 /** 分类图里的类别编号（游戏烘焙值 × 30 取整）。 */
 export const TerrainClass = { open: 1, forest: 2, built: 3, water: 4, road: 6, runway: 8 } as const;
 
+export interface RawCoverGrid {
+  readonly pixels: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+  readonly sceneToPixel: [number, number, number, number];
+}
+
 export interface CoverMap {
   /** 场景坐标 (x, z) 处的类别，地图外为 0。 */
   classAt(x: number, z: number): number;
   /** (x, z) 周围 3 × 3 像素（约 9 米见方）里林地的占比，0–1；用来让单位在林缘渐变而不是突变。 */
   forest(x: number, z: number): number;
+  /** 原始 3m 分类像素网格与场景坐标映射，供裸地高程（DTM）提取与陆海分位过滤复用。 */
+  readonly raw?: RawCoverGrid;
   /** RGBA 依次为林地、道路（含跑道）、水面、建成区的覆盖比例，线性过滤，边缘平滑。 */
   texture: DataTexture;
   /** 场景 x、z 到纹理坐标：u = x·a + b，v = z·c + d。 */
@@ -51,6 +60,7 @@ export function coverMap(pixels: Uint8Array, width: number, height: number, scen
       }
       return n / 9;
     },
+    raw: { pixels, width, height, sceneToPixel },
     texture,
     uv: [a / width, b / width, c / height, d / height],
     dispose() { texture.dispose(); },
