@@ -1,0 +1,222 @@
+[
+  {
+    "scene": "Airbase",
+    "slug": "airbase",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": true,
+    "buildings": true
+  },
+  {
+    "scene": "Airport",
+    "slug": "airport",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Baltiisk",
+    "slug": "baltiisk",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Central Village",
+    "slug": "central-village",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Chernyakhovsk",
+    "slug": "chernyakhovsk",
+    "size": [
+      9000.0,
+      6000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Coal Mountain",
+    "slug": "coal-mountain",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Coast",
+    "slug": "coast",
+    "size": [
+      9000.0,
+      6000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Dam",
+    "slug": "dam",
+    "size": [
+      9000.0,
+      6000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Daugavpils",
+    "slug": "daugavpils",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Frontiers",
+    "slug": "frontiers",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Ignalina Powerplant",
+    "slug": "ignalina-powerplant",
+    "size": [
+      9000.0,
+      6000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Jelgava",
+    "slug": "jelgava",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Kadaga Military Base",
+    "slug": "kadaga-military-base",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Kaliningrad",
+    "slug": "kaliningrad",
+    "size": [
+      9000.0,
+      6000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Klaipeda",
+    "slug": "klaipeda",
+    "size": [
+      12000.0,
+      6000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Narva",
+    "slug": "narva",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Oil refinery",
+    "slug": "oil-refinery",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Parnu",
+    "slug": "parnu",
+    "size": [
+      12000.0,
+      6000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "River",
+    "slug": "river",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Ruda",
+    "slug": "ruda",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Suwalki",
+    "slug": "suwalki",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  },
+  {
+    "scene": "Tallinn Harbour",
+    "slug": "tallinn-harbour",
+    "size": [
+      9000.0,
+      9000.0
+    ],
+    "terrain": false,
+    "buildings": true
+  }
+]
